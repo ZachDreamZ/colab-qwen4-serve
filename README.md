@@ -116,6 +116,7 @@ The card is limited by a **70 W** power envelope, so it will settle around
 |---|---|
 | VRAM, 200K ctx, q8_0 KV | **14 073 / 15 360 MiB** |
 | decode, warm, 200K ctx allocated, clock locked | **43.3 tok/s** (23.1 ms/token, 192 tokens, temp 0) |
+| decode at **201 421** prompt tokens, patched | **31.1 tok/s** (32.2 ms/token) |
 | GPU utilisation during that decode | **91.1% average, 95% peak** |
 | prefill @2.7K | 705 tok/s |
 | first request after cold load | 364 s of SSD page-in (0.21 tok/s) |
@@ -135,16 +136,18 @@ Speed is only half the claim; both of these were run against the shipped endpoin
 | 8 exact-answer questions, temp 0, greedy | **8/8** (391, 29, desserts, Canberra, 1024, 13, 1024, K) |
 | passphrase buried at **130 784** prompt tokens | **CORRECT** (`TANGO-7741-ORCHID`) |
 | passphrase buried at **193 360** prompt tokens | **CORRECT** — 94% of the 204 800 window, 559 s prefill |
+| passphrase at **194 239** prompt tokens, patched build | **CORRECT** — 31.7–36.0 ms/token decode |
+| passphrase at **201 421** prompt tokens, patched build | **CORRECT** — 616 s prefill, 32.2 ms/token decode |
 
 The 193K run is the one that matters: it proves the window is not merely configured
 but usable, and that retrieval survives 193K tokens of filler.
 
-### Decode falls off with depth
+### Decode is flat with depth (patched)
 
-Attention has to read the whole cache, so throughput is a function of how much of the
-window is actually filled. Measured on the same engine and model:
+Stock decode falls off with depth because the QSA graph handed flash attention the whole
+cache plus a dense mask at every token:
 
-| context | decode |
+| context | stock decode |
 |---|---|
 | 9 628 | 34.5 tok/s |
 | 41 367 | 27.0 tok/s |
@@ -153,9 +156,37 @@ window is actually filled. Measured on the same engine and model:
 | 152 136 | 12.2 tok/s |
 | 170 750 | 12.3 tok/s |
 
-The 200K window is real and retrieves correctly, but the last 30K of it costs about as
-much as the first 100K. `NOTES.md` has the arithmetic and why no engine on this card
-escapes it.
+`patch-qsa-rows.py` passes the already-selected cells as `kv_rows` with a compact f16
+mask instead, so a token attends 2 048 cells rather than scanning 200K:
+
+| context | patched decode |
+|---|---|
+| 38 309 | 31.0 tok/s |
+| 194 239 | 27.8–31.6 tok/s |
+| 201 421 | 29.6–31.1 tok/s |
+
+Three independent 201K samples: 33.75, 36.03 and 32.20 ms/token. The 200K window now
+costs the same as a short prompt. The 8K point measured 34.1 ms/token on the ungated V1
+build; the shipped V2 gate keeps anything below 16K on the dense path, which is cheaper
+there. Quality is unchanged by the checks that matter: 8/8 exact answers and the
+passphrase correct at 194 239 and 201 421 prompt tokens (below).
+
+### Building the patch
+
+The patch only touches the QSA graph, which lives in `libllama.so`, so CUDA never has to
+be compiled:
+
+```bash
+cmake -B build-host -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DGGML_NATIVE=ON \
+      -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+      -DLLAMA_BUILD_SERVER=OFF
+make -C build-host -j2 llama            # ~5 min on 2 vCPU
+cp build-host/bin/libllama.so.1.1.1 /content/llama/
+```
+
+Keep the stock `libllama.so.1.1.1` as `.stock` — restoring it is the rollback. The
+prebuilt `libggml*.so` from the release stay in place. Run `patch-qsa-rows.py` against a
+clean b13002 tree; it is idempotent and stops unless every anchor matches exactly once.
 
 ### Unquantized KV
 
@@ -213,5 +244,6 @@ Authorization: Bearer $API_KEY
 |---|---|
 | `setup.sh` | download llama.cpp + the GGUF, resumable |
 | `serve.sh` | the exact launch command above |
+| `patch-qsa-rows.py` | the decode patch: compact `kv_rows` + mask for the QSA graph, host-only rebuild |
 | `watchdog.py` | health check; restarts `llama-server` / `cloudflared` and rewrites the tunnel URL |
 | `NOTES.md` | measured runs, what was tried, what did not fit |

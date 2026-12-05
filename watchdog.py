@@ -28,8 +28,8 @@ SERVE_CMD = (
     "-m " + MODEL + " --alias qwen4-35b-a3b-abliterated "
     "--host 127.0.0.1 --port " + str(PORT) + " --api-key " + KEY + " "
     "--jinja -ngl 99 --lazy-mode on -lm mmap -fa on -ctk q8_0 -ctv q8_0 "
-    "-c " + CTX + " -np 1 --no-warmup -t 4 --no-mmproj "
-    "--chat-template-kwargs '{\"reasoning_effort\":\"off\",\"enable_thinking\":false}' "
+    "-c " + CTX + " -np 1 --kv-unified --no-warmup -t 4 -b 2048 -ub 512 "
+    "--no-mmproj --reasoning off "
     "> /content/serve.log 2>&1 < /dev/null & echo started"
 )
 
@@ -50,7 +50,7 @@ def serve_up():
 
 
 def start_serve():
-    sh("pkill -f 'llama-server' 2>/dev/null; sleep 2")
+    sh("pkill -x llama-server 2>/dev/null; sleep 2")
     sh(SERVE_CMD)
     for _ in range(36):
         time.sleep(10)
@@ -71,7 +71,7 @@ def tunnel_url():
 
 
 def start_tunnel():
-    sh("pkill -f 'cloudflared tunnel' 2>/dev/null; sleep 1")
+    sh("pkill -x cloudflared 2>/dev/null; sleep 1")
     sh("rm -f /content/tunnel.log")
     sh("nohup /content/cloudflared tunnel --url http://127.0.0.1:%d "
        "--no-autoupdate > /content/tunnel.log 2>&1 & echo started" % PORT)

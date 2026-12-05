@@ -186,10 +186,60 @@ q4_0 KV** and **18.10 on q8_0** — halving the KV bytes changes nothing at all.
 Qwen4 is a hybrid **QSA** model (`src/models/qwen4exp.cpp` in b13002):
 `llama_memory_hybrid_idx_context` keeps a separate indexer cache, pools indexer keys
 in blocks of `compress_ratio` (`indexer_kpool`), and attends only `indexer_top_k`
-(2 048) selected cells. Full-attention KV is never streamed, so the long-context
-cost is **O(ctx) indexer scoring compute**, not bytes. It cannot be bought back with
-a cheaper KV type — only with SM clock or a faster indexer kernel. Corollary: q8_0
-KV is free, so always ship it.
+(2 048) selected cells. Full-attention KV is never streamed, so the long-context cost
+is **not bytes**, and no cheaper KV type can buy it back. It was the **dense mask**: at
+decode `build_qsa_sel` still passed flash attention the whole `n_kv` cache plus a
+`[n_kv, 1]` f16 mask from `ggml_top_k_mask`, so every token scanned every key in all
+10 full-attention layers even though the selection had already picked 2 048 cells. The
+compact-rows patch below removes that: stock **99.79 ms/token at 201 785** became
+**32–34 ms/token**, flat with depth. Corollary: q8_0 KV is free, so always ship it.
+
+### The depth tax, removed: compact rows at decode
+
+The first nsys reading blamed `top_k_mask_kernel` (49 us/call at 8K rising to 215 us
+at 40K), but 97% of those calls are prefill — one block per ubatch row — so that was
+the wrong suspect. The actual cost is the mask *and* the scan it forces: at decode the
+selection was already a compact list, and flash attention was still handed the full
+cache and a dense mask.
+
+`patch-qsa-rows.py` (tag `QSA_COMPACT_ROWS_V2`) hands `ggml_flash_attn_ext_rows` the
+existing selected-cell list instead:
+
+- `sel_idx` — the same gather the dense path already computed — becomes `kv_rows`
+- the mask becomes a compact `[n_sel, 1]` f16 column: `0` for a live cell, `-32768` for a dead one
+- dead slots are folded onto cell 0 before the gather, because an out-of-range row
+  cannot be masked away afterwards
+- prefill (`n_tokens > 1`) keeps the dense mask unchanged: `kv_rows` is per q-slice and
+  only one token owns the list at decode
+- the rows path only engages above **16K used cells**, so short prompts keep stock
+  behaviour and the patch is a strict win rather than a trade
+
+`kv_rows` and the compact mask are already first-class in this build (`fattn.cu:275`,
+`fattn-common.cuh:1376` checks `mask->ne[0] == kv_rows->ne[0]`); only the QSA graph in
+`libllama.so` had to change. That is a host-only rebuild — `cmake -B build-host
+-DGGML_CUDA=OFF`, `make -C build-host -j2 llama`, ~5 min — and the prebuilt
+`libggml-cuda.so` stays in use, so CUDA templates are never recompiled.
+
+Measured on the same T4, 200K q8_0 KV, locked clock:
+
+| context | stock | patched |
+|---|---|---|
+| 9 628 | 30.9 ms/token | dense (gate) — unchanged |
+| 38 309 | — | **32.21 ms/token** (31.04 tok/s) |
+| 194 239 | — | **31.70–36.03 ms/token** |
+| 201 785 / 201 421 | **99.79 ms/token** (10.02 tok/s) | **32.20–33.75 ms/token** (29.6–31.1 tok/s) |
+
+Three independent samples at ~201K: 33.75, 36.03 and 32.20 ms/token. The ungated V1
+curve was flat across depth — 8K 34.10, 40K 32.21, 201K 33.75 ms/token; V2 adds the 16K
+gate so the short case takes the dense path, which is cheaper there. GPU busy fell from
+88% to 53–76%, DRAM from 49% to 30–40%, SM clock rose from 962 to 1 100–1 437 MHz. What
+remains is the q8_0 KV dequant plus the IQ2_XXS weight pass, not depth.
+
+Quality was measured on V1, which shares the deep path with V2: **8/8** exact-answer
+checks (short decode through the rows path), and the needle `TANGO-7741-ORCHID`
+retrieved correctly at **194 239** and **201 421** prompt tokens. Greedy token
+*identity* is not a valid equivalence test here — the compact path sums the same cells
+in top-k order, so reassociation alone can flip a near-tie.
 
 ### Why 80 GB/s and not 320
 
@@ -229,9 +279,10 @@ starts.
 HBM2 peak is **320 GB/s**. One stream emits one token per weight pass, so 200 tok/s
 single-stream is 1.4× more bandwidth than the card physically has, before any KV
 traffic and before any kernel inefficiency — impossible at any context, in any
-engine. 500 tok/s would need 1 115 GB/s. Measured single-stream at 200K is 12.3
-tok/s, and the arithmetic ceiling there is ~11–14 tok/s because the indexer adds
-~60 ms on top of the 29 ms weight pass.
+engine. 500 tok/s would need 1 115 GB/s. Measured single-stream at 200K was 12.3
+tok/s before the patch; with the compact-rows patch it is 29.6–31.1 tok/s, and the
+shallow/deep gap is gone. The remaining gap to 100 tok/s is the weight-pass kernel,
+not depth.
 
 **Aggregate is a different regime, and it is not bounded by that number.** A batched
 step reads the weights **once** and emits up to N tokens, so aggregate bandwidth per
@@ -260,6 +311,12 @@ tok/s at np=8 is a floor set by kernel scaling, not a physical ceiling.
 | `--spec-type draft-dflash2` n_max=4, q4_0 KV at 200K | loads at 13 801 MiB, **27.2 tok/s vs 43.0 plain — 0.63×**, and **not bit-exact** |
 | `-np 8` at 200K q8_0 KV | **fails to load**: prefill compute buffers want 1 490 MiB, 1 080 free |
 | `-np 2` at 200K q8_0 KV | loads, 14 277 MiB — the most concurrency q8_0 allows at 200K |
+| compact rows at decode (`patch-qsa-rows.py`) | **99.79 → 32–34 ms/token at 201K** — depth tax removed; 8/8 checks, needle correct |
+
+One measurement trap belongs here: the first decode after a restart with
+`--no-warmup` pays the CUDA autotune. Stock read **229.76 ms/token** on that first
+answer at 194 211 and 99.79 on the second; an A/B built on the first number is
+worthless. Always measure the second decode, or a warm server.
 
 Two of those need a note. `top_k` was the one lever that looked like it should work:
 the publisher of the DFlash2 draft reports prefill 671 → 2 361 tok/s at `top_k=256`
@@ -326,7 +383,7 @@ one token actually costs:
 |---|---|---|
 | weights (MoE 8-of-256, attn, output, PLE rows) | **2.23 GB** | no |
 | attended KV: `indexer_top_k` pooled cells × 10 full-attention layers | tens of MB | **no** — hard-capped at 2 048 cells |
-| indexer scoring over *all* pooled blocks | compute, not bytes | **yes, O(ctx)** |
+| indexer scoring over *all* pooled blocks | compute, not bytes | nominal, but measured cheap once the dense mask is gone — decode is flat from 8K to 201K |
 
 `src/models/qwen4exp.cpp` fixes the selection at
 `n_sel = kpool*min(n_pool, indexer_top_k/kpool) + kpool - 1`, so at most
@@ -342,10 +399,11 @@ assuming a dense KV:
 - **100 tok/s is *not* excluded by bytes at 200K.** It needs the 2.23 GB weight read
   to run at 223 GB/s (70% of peak) and the O(ctx) indexer step to cost under ~3 ms.
   Neither is a hardware wall; both are kernel work this engine has not done.
-- **What blocks it today is measured, not assumed.** The GPU is 91% busy and moves
-  2.23 GB in 21.3 ms → **105 GB/s**, capping the run at **~47 tok/s even with perfect
-  scheduling**. A hand-written kernel was then benchmarked against that number, so the
-  ceiling is not an inference (see below).
+- **What blocks it today is measured, not assumed.** On stock, at short context, the
+  GPU is 91% busy and moves 2.23 GB in 21.3 ms → **105 GB/s**, capping that run at
+  **~47 tok/s even with perfect scheduling**. The compact-rows patch removes the depth
+  term, not this one. A hand-written kernel was then benchmarked against that number,
+  so the ceiling is not an inference (see below).
 
 ### The format is arithmetic-bound, and the best layout is only 1.35×
 
@@ -450,6 +508,7 @@ remaining speed levers are exhausted.
 
 | option | ceiling | status |
 |---|---|---|
+| **compact rows at decode** | depth tax removed: 99.8 → 32–34 ms/token at 200K | **shipped** (8/8 + needle) |
 | faster IQ2_XXS GEMV | 152 GB/s measured = ~57 tok/s in-server | **1.35×**, measured; short of 100 |
 | NVFP4 build | 1.90 GB/token (0.84×) on a Blackwell-only path | wrong card: no GGUF, no FP4 units on sm_75 |
 | batched decode | 2.05× aggregate at np=4 | measured, costs the 200K window |
@@ -478,8 +537,9 @@ peak and that is where the missing time lives. Threads, ubatch, KV precision and
 preloading were all measured as null for the same reason — none of them touch that
 kernel, and the kernel itself is ALU-bound (79% over raw loads), not bus-bound.
 
-The measured points are the publishable result: **43.3 tok/s short context, 12.3 at
-171K, 60.3 aggregate at np=8 with q4_0 KV** (an earlier 67.6 used shorter outputs).
+The measured points are the publishable result: **43.3 tok/s short context on stock,
+29.6–31.1 tok/s at 201K with the compact-rows patch (12.3 stock at that depth), 60.3
+aggregate at np=8 with q4_0 KV** (an earlier 67.6 used shorter outputs).
 
 There is a second, independent wall that no engine can move: **200K of context is
 single-concurrency on a 16 GB card.** Growing the cache from 16K to 200K costs
