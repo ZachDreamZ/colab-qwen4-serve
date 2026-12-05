@@ -53,7 +53,7 @@ GPU. That is the whole trick that makes a 23.1 GB model fit in 10.9 GB of VRAM.
 | bytes | 23 139 428 640 (exact) |
 | arch | `Qwen4MoeForConditionalGeneration`, 40 layers, MoE |
 | attention | hybrid — `linear_attention` ×3, `full_attention` ×1 (`full_attention_interval: 4`) |
-| full-attn KV | 4 KV heads × 256 head_dim × 10 layers → ~20 KB/token at q8_0 |
+| full-attn KV | 2 KV heads × 256 head_dim × 10 layers → ~20 KB/token at f16 |
 | context | **204 800 tokens** |
 
 ---
@@ -78,8 +78,12 @@ LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia \
   --no-warmup \
   -t 2 \
   --no-mmproj \
-  --chat-template-kwargs '{"reasoning_effort":"off","enable_thinking":false}'
+  --reasoning off
 ```
+
+> On b13002 the `--chat-template-kwargs '{"enable_thinking":false}'` form is now
+> rejected: *"Conflicting thinking settings: enable_thinking=true with
+> reasoning_effort=off"*. `--reasoning off` is the supported switch.
 
 | flag | why |
 |---|---|
@@ -88,7 +92,7 @@ LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia \
 | `-fa on` | flash attention, required for the 200K KV |
 | `-ctk q8_0 -ctv q8_0` | 200K KV in ~4.3 GB instead of ~8.4 GB at BF16 |
 | `--alias` | otherwise `/v1/models` reports the file path as the model id |
-| `--jinja` + `chat-template-kwargs` | Qwen4's template defaults to thinking; without this `content` is empty and the whole answer lands in `reasoning_content` |
+| `--jinja` + `--reasoning off` | Qwen4's template defaults to thinking; without this `content` is empty and the whole answer lands in `reasoning_content` |
 | `-np 1` | one slot, the full 200K belongs to it |
 | `-t 2` | 2 vCPU available |
 | `--no-mmproj` | this is a text GGUF, no vision tower |
@@ -136,13 +140,15 @@ Export `LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia`.
 
 **2. Thinking eats the answer.** Qwen4's chat template defaults to reasoning, so
 `message.content` comes back empty and everything is in `reasoning_content`. Pass
-`--chat-template-kwargs '{"reasoning_effort":"off","enable_thinking":false}'`, or
-`reasoning_effort: "off"` per request. The template has no `enable_thinking`
-variable of its own — both keys are accepted, either one alone works.
+`--reasoning off`. On b13002 the older
+`--chat-template-kwargs '{"enable_thinking":false}'` spelling is rejected outright
+(*"Conflicting thinking settings: enable_thinking=true with reasoning_effort=off"*).
 
-**3. `--chat-template-kwargs` quoting.** The value must be plain JSON inside single
-quotes. Double-escaping it (`{\"a\":1}`) makes llama-server abort with a nlohmann
-`parse_error.101`.
+**3. `--spec-type draft-mtp` makes it slower.** The GGUF carries the MTP block and
+llama.cpp will happily build it, but on this 4.5 bpw draft head acceptance is
+**0.50**, so every second draft step is pure cost: 32.57 tok/s → 23.95 (n=3) →
+16.98 (n=5). `ngram-cache` speculation loses too (23.60 / 28.25). Leave both off.
+See `NOTES.md` for why every speculation scheme loses on this shape.
 
 ---
 
