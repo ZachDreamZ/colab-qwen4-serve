@@ -66,8 +66,23 @@ ROWS_BLOCK = r'''
         cmask = ggml_cast(ctx0, cmask, type_mask);
         cb(cmask, "indexer_cmask", il);
 
+        static bool logged_rows = false;
+        if (!logged_rows) {
+            logged_rows = true;
+            fprintf(stderr, "[QSA_ROWS] on  n_pool=%%lld kpool=%%lld n_sel=%%lld\n",
+                    (long long) n_pool, (long long) kpool, (long long) inp_kpool->n_sel);
+        }
+
         g_qsa_rows = rows;
         return cmask;
+    }
+    {
+        static bool logged_dense = false;
+        if (!logged_dense && n_tokens == 1) {
+            logged_dense = true;
+            fprintf(stderr, "[QSA_ROWS] off n_pool=%%lld kpool=%%lld\n",
+                    (long long) n_pool, (long long) kpool);
+        }
     }
     // ---- end %s ----------------------------------------------------------
 ''' % (TAG, TAG)
@@ -118,6 +133,11 @@ src = open(SRC).read()
 if TAG in src:
     P("already patched, nothing to do")
     sys.exit(0)
+
+# fprintf is used for the one-time [QSA_ROWS] gate line; make the header explicit
+if "#include <cstdio>" not in src and "#include <stdio.h>" not in src:
+    src = "#include <cstdio>\n" + src
+    P("   prepended #include <cstdio>")
 
 for name, needle in [("anchor", ANCHOR), ("dense call", DENSE_OLD), ("function", FUNC)]:
     n = src.count(needle)
