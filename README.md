@@ -75,8 +75,10 @@ LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia \
   -ctk q8_0 -ctv q8_0 \
   -c 204800 \
   -np 1 \
+  --kv-unified \
   --no-warmup \
   -t 4 \
+  -b 2048 -ub 512 \
   --no-mmproj \
   --reasoning off
 ```
