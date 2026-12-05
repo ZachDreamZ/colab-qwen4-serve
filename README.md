@@ -1,0 +1,170 @@
+# colab-qwen4-serve
+
+Serving **Qwen4-35B-A3B (uncensored, 23.1 GB)** on a **free Colab T4 (15.36 GB VRAM)**
+at **200K context**, with an OpenAI-compatible endpoint.
+
+No pay-per-hour GPU. No A100. A T4 that Google gives away.
+
+---
+
+## The machine
+
+| | |
+|---|---|
+| Host | Google Colab, free tier |
+| Session | `colab new -s t4run --gpu T4` |
+| GPU | Tesla T4, **15 360 MiB** VRAM, compute capability 7.5 |
+| Driver / CUDA | 580.82.07 / CUDA 13.0 |
+| CPU / RAM | 2 vCPU / 12.9 GB |
+| Disk | 113 GB |
+| Cost | 0 CU while it runs (free-tier T4 is not metered) |
+
+Entitlement note: on a Workspace-for-Education account only **T4** allocates.
+`--gpu A100|H100|L4|G4` → *"may not have quota or entitlement"*. Workspace accounts
+cannot buy Google AI plans, so Premium GPU is unreachable at any price.
+
+---
+
+## The engine
+
+**llama.cpp b13002**, prebuilt CUDA 12.8 x64:
+
+```
+llama-b13002-bin-ubuntu-cuda-12.8-x64.tar.gz
+cudart-llama-bin-win-cuda-12.8.2-x64.tar.gz   # runtime .so files
+```
+
+Unpacked to `/content/llama`.
+
+Why llama.cpp and not vLLM: vLLM cannot page part of a model out to SSD on demand.
+llama.cpp's `--lazy-mode on` + `-lm mmap` keeps the **PLE table**
+(`per_layer_token_embd`) mmap'd on disk and only pulls the non-PLE weights onto the
+GPU. That is the whole trick that makes a 23.1 GB model fit in 10.9 GB of VRAM.
+
+---
+
+## The model
+
+`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`
+
+| | |
+|---|---|
+| file | `Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS.gguf` |
+| bytes | 23 139 428 640 (exact) |
+| arch | `Qwen4MoeForConditionalGeneration`, 40 layers, MoE |
+| attention | hybrid — `linear_attention` ×3, `full_attention` ×1 (`full_attention_interval: 4`) |
+| full-attn KV | 4 KV heads × 256 head_dim × 10 layers → ~20 KB/token at q8_0 |
+| context | **204 800 tokens** |
+
+---
+
+## The serve command
+
+```bash
+LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia \
+/content/llama/llama-server \
+  -m /content/ad-iq2xxs.gguf \
+  --alias qwen4-35b-a3b-abliterated \
+  --host 127.0.0.1 --port 8095 \
+  --api-key "$API_KEY" \
+  --jinja \
+  -ngl 99 \
+  --lazy-mode on \
+  -lm mmap \
+  -fa on \
+  -ctk q8_0 -ctv q8_0 \
+  -c 204800 \
+  -np 1 \
+  --no-warmup \
+  -t 2 \
+  --no-mmproj \
+  --chat-template-kwargs '{"reasoning_effort":"off","enable_thinking":false}'
+```
+
+| flag | why |
+|---|---|
+| `--lazy-mode on` + `-lm mmap` | keeps the PLE table on SSD — the 16 GB fit |
+| `-ngl 99` | every layer that can live on the GPU does |
+| `-fa on` | flash attention, required for the 200K KV |
+| `-ctk q8_0 -ctv q8_0` | 200K KV in ~4.3 GB instead of ~8.4 GB at BF16 |
+| `--alias` | otherwise `/v1/models` reports the file path as the model id |
+| `--jinja` + `chat-template-kwargs` | Qwen4's template defaults to thinking; without this `content` is empty and the whole answer lands in `reasoning_content` |
+| `-np 1` | one slot, the full 200K belongs to it |
+| `-t 2` | 2 vCPU available |
+| `--no-mmproj` | this is a text GGUF, no vision tower |
+
+---
+
+## Measured
+
+| metric | value |
+|---|---|
+| VRAM, 200K ctx, q8_0 KV | **14 073 / 15 360 MiB** |
+| decode at 200K ctx allocated, q8_0 KV | **32.86 tok/s** (220 tokens in 6.70 s) |
+| VRAM, 16K ctx, q8_0 KV | 10 935 / 15 360 MiB |
+| decode at 16K ctx, q8_0 KV | 35–37 tok/s |
+| prefill @2.7K | 705 tok/s |
+| decode @2.7K ctx | 9.5 tok/s |
+| first request after cold load | 364 s of SSD page-in (0.21 tok/s) |
+| request after warm-up | 0.5–1.9 s |
+| model load | ~6 s (55 s to first token with the 200K slot) |
+
+The first request pays a one-off page-in of the PLE table. Keep the slot warm and
+everything after it is normal speed.
+
+### Unquantized KV
+
+`-ctk f16 -ctv f16` is exact BF16, but 200K of it is ~5.3 GB — more than the card
+has left once the weights are on it. Two ways out, both measured:
+
+| config | where the KV lives | VRAM | decode |
+|---|---|---|---|
+| `f16` KV, 200 000 ctx, `-nkvo` | host RAM | 11 435 MiB | **1.58 tok/s** |
+| `f16` KV, 150 000 ctx | GPU | 14 515 MiB | loads and prefills (~800 tok/s) |
+
+So "200K, unquantized KV, on the card" is not a setting that exists on a 15.36 GB
+T4 — see `NOTES.md` for the arithmetic. q8_0 KV at 200K is 21× faster than exact
+KV in host RAM and is what the endpoint ships with.
+
+---
+
+## Three traps that cost real time
+
+**1. CUDA invisible.** `llama-cli --list-devices` prints `(none)` because the driver
+stub `libcuda.so.1` lives in `/usr/lib64-nvidia`, which is not on the loader path.
+Export `LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia`.
+
+**2. Thinking eats the answer.** Qwen4's chat template defaults to reasoning, so
+`message.content` comes back empty and everything is in `reasoning_content`. Pass
+`--chat-template-kwargs '{"reasoning_effort":"off","enable_thinking":false}'`, or
+`reasoning_effort: "off"` per request. The template has no `enable_thinking`
+variable of its own — both keys are accepted, either one alone works.
+
+**3. `--chat-template-kwargs` quoting.** The value must be plain JSON inside single
+quotes. Double-escaping it (`{\"a\":1}`) makes llama-server abort with a nlohmann
+`parse_error.101`.
+
+---
+
+## Endpoint
+
+OpenAI-compatible on `127.0.0.1:8095`, exposed through a `cloudflared` quick tunnel:
+
+```
+GET  /v1/models            -> ["qwen4-35b-a3b-abliterated"]
+POST /v1/chat/completions  -> OpenAI schema
+Authorization: Bearer $API_KEY
+```
+
+`GET /v1/models` without the bearer token returns 401.
+
+---
+
+## Files
+
+| file | what |
+|---|---|
+| `setup.sh` | download llama.cpp + the GGUF, resumable |
+| `serve.sh` | the exact launch command above |
+| `watchdog.py` | health check; restarts `llama-server` / `cloudflared` and rewrites the tunnel URL |
+| `NOTES.md` | measured runs, what was tried, what did not fit |
