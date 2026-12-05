@@ -9,8 +9,12 @@ PORT=${PORT:-8095}
 MODEL=/content/ad-iq2xxs.gguf
 ALIAS=qwen4-35b-a3b-abliterated
 
-pkill -f llama-server 2>/dev/null || true
+pkill -x llama-server 2>/dev/null || true
 sleep 2
+
+# The T4 is power-limited to 70 W; the clock floor is worth ~12% and is accepted
+# on the free tier. -rgc undoes it. Harmless if the driver refuses.
+nvidia-smi -lgc 1590,1590 2>/dev/null || true
 
 # libcuda.so.1 lives in /usr/lib64-nvidia on Colab; without it CUDA is invisible.
 LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia \
@@ -27,10 +31,11 @@ setsid nohup /content/llama/llama-server \
   -ctk q8_0 -ctv q8_0 \
   -c "$CTX" \
   -np 1 \
+  --kv-unified \
   --no-warmup \
   -t 2 \
   --no-mmproj \
-  --chat-template-kwargs '{"reasoning_effort":"off","enable_thinking":false}' \
+  --reasoning off \
   > /content/serve.log 2>&1 < /dev/null &
 
 for _ in $(seq 1 60); do

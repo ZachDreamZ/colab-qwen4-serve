@@ -85,6 +85,17 @@ LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia \
 > rejected: *"Conflicting thinking settings: enable_thinking=true with
 > reasoning_effort=off"*. `--reasoning off` is the supported switch.
 
+Before starting the server, lock the SM clock — it is accepted on this instance and
+is worth about 12% at short context:
+
+```bash
+nvidia-smi -lgc 1590,1590
+```
+
+The card is limited by a **70 W** power envelope, so it will settle around
+1245–1440 MHz rather than the 1590 MHz ceiling. The lock still raises the average;
+`nvidia-smi -rgc` undoes it.
+
 | flag | why |
 |---|---|
 | `--lazy-mode on` + `-lm mmap` | keeps the PLE table on SSD — the 16 GB fit |

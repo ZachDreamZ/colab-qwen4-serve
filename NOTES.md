@@ -122,41 +122,113 @@ everything follows from it. The model reads 2.23 GB of weights per decoded token
 | **total** | **2.23 GB** | |
 
 plus, at long context, the KV cache: 10 full-attention layers × 2 KV heads × 256
-× 2 (K and V) × 2 bytes = **20.5 KB per token of history**.
+× 2 (K and V) × 2 bytes = **20.5 KB per token of history** — *if* attention were dense.
 
-That gives a law which reproduces every measurement to within a few percent:
+Reading llama.cpp's own `eval time = X ms / N tokens` lines (wall-clock hides the
+prefill) gives:
 
-```
-tok/s  ~=  70 / (2.23 + 0.0205 * context_in_thousands)
-```
+| context | decode ms/token | tok/s |
+|---|---|---|
+| 44 | 29.0 | 34.53 |
+| 9 628 | 30.9 | 32.39 |
+| 41 367 | 37.0 | 27.01 |
+| 93 388 | 55.3 | 18.10 |
+| 112 237 | 61.9 | 16.16 |
+| 152 136 | 81.8 | 12.23 |
 
-| context | bytes/token | predicted | measured |
-|---|---|---|---|
-| 47 | 2.23 GB | 31.4 | **33.25** |
-| 152 136 | 5.35 GB | 13.1 | **12.23** |
+**The KV is not what costs.** The same 93 388-token prompt runs at **18.03 tok/s on
+q4_0 KV** and **18.10 on q8_0** — halving the KV bytes changes nothing at all.
+Qwen4 is a hybrid **QSA** model (`src/models/qwen4exp.cpp` in b13002):
+`llama_memory_hybrid_idx_context` keeps a separate indexer cache, pools indexer keys
+in blocks of `compress_ratio` (`indexer_kpool`), and attends only `indexer_top_k`
+(2 048) selected cells. Full-attention KV is never streamed, so the long-context
+cost is **O(ctx) indexer scoring compute**, not bytes. It cannot be bought back with
+a cheaper KV type — only with SM clock or a faster indexer kernel. Corollary: q8_0
+KV is free, so always ship it.
 
-Prefill runs at **381 tok/s** on the same weights because 512 tokens amortise the
-per-layer pass; decode cannot, because each layer must finish before the next
-starts. A CUDA graph already collapses the 41 layers into one launch (the server
-logs `graphs reused = 404`), so launch overhead is not the gap — the gap is that a
-single-token matvec cannot fill 40 SMs, and 22% of peak is what that yields.
+### Why 80 GB/s and not 320
+
+The card is **power-bound, not bandwidth-, thermal- or clock-capped**:
+
+| reading | value |
+|---|---|
+| max SM clock | 1590 MHz |
+| decode SM clock | **1350 MHz** at 46 W |
+| long-prefill SM clock | ~1035 MHz (prefill eats the power budget) |
+| memory clock | 5000 MHz — full spec, all states |
+| power limit | **70 W** |
+| throttle flags | none active (no HW/SW thermal, no power-brake) |
+| temperature | 71–82 °C |
+
+`nvidia-smi -lgc 1590,1590` is accepted and is worth **+12%**:
+35.02 → **39.22 tok/s** at short context, with power rising 46 → 66 W and the card
+settling near 1245 MHz. That is the whole headroom the 70 W envelope allows; the
+earlier 1590 MHz ceiling cannot be held. Put the lock in the launcher — it is free
+and it survives until the driver resets.
+
+Disk is not involved either: a 189 s decode read 0.35 GB from block devices while
+~99 GB of weights streamed, so the 11.5 GB PLE table is page-cached.
+
+What that leaves is the kernel: a single-token matvec cannot fill 40 SMs, and
+IQ2_XXS has to be decompressed through a 256-entry grid LUT on the way out. CUDA
+graphs already collapse the 41 layers into one launch (the server logs
+`graphs reused = 404`), so launch overhead is not the gap.
+
+Prefill runs at **381–632 tok/s** on the same weights because 512 tokens amortise
+each layer pass; decode cannot, because every layer must finish before the next
+starts.
+
+### The wall, in one line
+
+200 tok/s × 2.23 GB of weights per token = **446 GB/s**. The T4's HBM2 peak is
+**320 GB/s**. That is 1.4× more bandwidth than the card physically has, before any
+KV traffic and before any kernel inefficiency — so 200 tok/s is impossible on a T4
+for this model *at any context, in any engine*. 500 tok/s would need 1 115 GB/s.
 
 ### What was tried against it, and what each returned
 
 | lever | result |
 |---|---|
-| baseline, 200K q8_0 KV | **32.86 tok/s** |
+| baseline, 200K q8_0 KV | **35.02 tok/s** (cold first answer: 32.9 — always warm before judging) |
+| `nvidia-smi -lgc 1590,1590` | **39.22 tok/s** — +12%, shipped |
+| `-ctk q4_0 -ctv q4_0` at 93K | 18.03 vs 18.10 — KV precision is speed-neutral |
 | `--spec-type draft-mtp` n=3 / n=5 / n=8 | 23.95 / 16.98 / slower — draft acceptance 0.50 |
 | `--spec-type ngram-cache` | 23.60 (numbers) / 28.25 (prose) |
 | `GGML_CUDA_FORCE_MMQ=1` | 31.67 — identical, MMQ already active |
 | experts to CPU (`-ot ..._exps=CPU`) | **2.65 tok/s** — 12x worse |
 | `-nkvo` (f16 KV in host RAM) | 1.58 tok/s |
 | `np=2` / `np=4` at 200K | 40.9 / **54.5 tok/s aggregate** (sublinear) |
-| `np=8`+ at 200K | will not allocate — no VRAM left |
+| `np=8` + q4_0 KV | **67.6 tok/s aggregate**, 13 905 MiB |
+| `--override-kv ...indexer.top_k` 2048 → 256 → 128 | **20.43 / 20.43 / 20.13 tok/s at 82K — null** |
 
-Every speculation scheme loses for the same reason: the per-step cost is large and
-fixed, so adding draft steps can only subtract. Only batching amortises it, and one
-user cannot batch with themselves.
+Two of those need a note. `top_k` was the one lever that looked like it should work:
+the publisher of the DFlash2 draft reports prefill 671 → 2 361 tok/s at `top_k=256`
+on a B70. On this T4 it changed **nothing**, and the source says why. In
+`src/models/qwen4exp.cpp`:
+
+```c
+inp->n_sel = kpool*std::min<uint32_t>(n_pool, hparams.indexer_top_k / kpool) + kpool - 1;   // line 804
+const int64_t n_top_pool = std::min<int64_t>(n_pool, hparams.indexer_top_k / kpool);        // line 885
+ggml_tensor * score = ggml_lightning_indexer(ctx0, q, pooled, weights, inp_kpool->pool_mask);
+ggml_tensor * top_k = ggml_top_k(ctx0, score, n_top_pool);
+```
+
+`indexer_top_k` sets how many cells are **gathered**, but both O(ctx) passes run over
+the whole pool either way: `ggml_lightning_indexer` builds a `[n_pool, n_tokens]`
+score matrix, and `ggml_top_k` selects from those `n_pool` candidates. `n_pool =
+context / kpool`, so both scale with context and neither cares about `top_k`.
+Halving the gather 8× left the token time identical to 0.1 ms — which is what a
+predicted-null looks like when it lands. Their 3.5× prefill gain is a property of
+Vulkan's QSA path with f16 KV, not of CUDA.
+
+`np=8` allocating after the earlier note said it would not: with `--kv-unified` the
+slots share one cache, so extra slots cost only compute buffers.
+
+Every speculation scheme loses for the same reason so far: the per-step cost is large
+and fixed, so adding *sequential* draft steps can only subtract. Batching amortises it
+and one user cannot batch with themselves. The DFlash2 block-draft is the one scheme
+pointing the other way — a 0.43 GB draft, and one weight pass verifying a whole block
+of drafted tokens. It is the next measurement, not a result.
 
 ### What each target actually requires
 
