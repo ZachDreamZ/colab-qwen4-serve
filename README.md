@@ -76,7 +76,7 @@ LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia \
   -c 204800 \
   -np 1 \
   --no-warmup \
-  -t 2 \
+  -t 4 \
   --no-mmproj \
   --reasoning off
 ```
@@ -105,7 +105,7 @@ The card is limited by a **70 W** power envelope, so it will settle around
 | `--alias` | otherwise `/v1/models` reports the file path as the model id |
 | `--jinja` + `--reasoning off` | Qwen4's template defaults to thinking; without this `content` is empty and the whole answer lands in `reasoning_content` |
 | `-np 1` | one slot, the full 200K belongs to it |
-| `-t 2` | 2 vCPU available |
+| `-t 4` | measured null at 2 / 4 / 8 (43.1 – 43.3 tok/s); the PLE gather is not CPU-bound |
 | `--no-mmproj` | this is a text GGUF, no vision tower |
 
 ---
@@ -115,17 +115,47 @@ The card is limited by a **70 W** power envelope, so it will settle around
 | metric | value |
 |---|---|
 | VRAM, 200K ctx, q8_0 KV | **14 073 / 15 360 MiB** |
-| decode at 200K ctx allocated, q8_0 KV | **32.86 tok/s** (220 tokens in 6.70 s) |
-| VRAM, 16K ctx, q8_0 KV | 10 935 / 15 360 MiB |
-| decode at 16K ctx, q8_0 KV | 35–37 tok/s |
+| decode, warm, 200K ctx allocated, clock locked | **43.3 tok/s** (23.1 ms/token, 192 tokens, temp 0) |
+| GPU utilisation during that decode | **91.1% average, 95% peak** |
 | prefill @2.7K | 705 tok/s |
-| decode @2.7K ctx | 9.5 tok/s |
 | first request after cold load | 364 s of SSD page-in (0.21 tok/s) |
 | request after warm-up | 0.5–1.9 s |
 | model load | ~6 s (55 s to first token with the 200K slot) |
 
-The first request pays a one-off page-in of the PLE table. Keep the slot warm and
-everything after it is normal speed.
+All decode figures come from the server's own `eval time = X ms / N tokens` line,
+not from wall clock, and are taken after three warmups — the first request after a
+cold start always pays SSD page-in for the PLE table.
+
+### Quality
+
+Speed is only half the claim; both of these were run against the shipped endpoint.
+
+| check | result |
+|---|---|
+| 8 exact-answer questions, temp 0, greedy | **8/8** (391, 29, desserts, Canberra, 1024, 13, 1024, K) |
+| passphrase buried at **130 784** prompt tokens | **CORRECT** (`TANGO-7741-ORCHID`) |
+| passphrase buried at **193 360** prompt tokens | **CORRECT** — 94% of the 204 800 window, 559 s prefill |
+
+The 193K run is the one that matters: it proves the window is not merely configured
+but usable, and that retrieval survives 193K tokens of filler.
+
+### Decode falls off with depth
+
+Attention has to read the whole cache, so throughput is a function of how much of the
+window is actually filled. Measured on the same engine and model:
+
+| context | decode |
+|---|---|
+| 9 628 | 34.5 tok/s |
+| 41 367 | 27.0 tok/s |
+| 93 388 | 18.1 tok/s |
+| 112 237 | 16.2 tok/s |
+| 152 136 | 12.2 tok/s |
+| 170 750 | 12.3 tok/s |
+
+The 200K window is real and retrieves correctly, but the last 30K of it costs about as
+much as the first 100K. `NOTES.md` has the arithmetic and why no engine on this card
+escapes it.
 
 ### Unquantized KV
 

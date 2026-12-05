@@ -1,3 +1,5 @@
 commitmsg.txt
 .commitmsg
 *.log
+__pycache__/
+*.pyc

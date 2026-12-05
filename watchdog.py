@@ -28,7 +28,7 @@ SERVE_CMD = (
     "-m " + MODEL + " --alias qwen4-35b-a3b-abliterated "
     "--host 127.0.0.1 --port " + str(PORT) + " --api-key " + KEY + " "
     "--jinja -ngl 99 --lazy-mode on -lm mmap -fa on -ctk q8_0 -ctv q8_0 "
-    "-c " + CTX + " -np 1 --no-warmup -t 2 --no-mmproj "
+    "-c " + CTX + " -np 1 --no-warmup -t 4 --no-mmproj "
     "--chat-template-kwargs '{\"reasoning_effort\":\"off\",\"enable_thinking\":false}' "
     "> /content/serve.log 2>&1 < /dev/null & echo started"
 )

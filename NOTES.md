@@ -30,6 +30,50 @@ Two conclusions fall straight out of that table:
   reads the KV over PCIe and the server runs at 1.6 tok/s. 21× slower than the
   same 200K with q8_0 KV on the card. Fits, does not perform.
 
+## The CUDA-13 trap: a silent CPU fallback
+
+A cold rebuild once came up "healthy" — `/v1/models` returned 200, `n_ctx` reported
+204 800 — while actually running on the CPU at **1.2 tok/s**. Nothing in the server
+log says "CPU": the only two tells are `nvidia-smi` showing `0 MiB` and no compute
+process, and `eval time` around 750–1 000 ms/token.
+
+Cause: Colab's image ships **CUDA 13** (`/usr/local/cuda/lib64/libcudart.so.13`),
+while the `b13002` Ubuntu build is linked against **CUDA 12.8**. `libggml-cuda.so`
+is `dlopen`ed, so its missing dependencies never appear in `ldd llama-server`; the
+backend simply fails to register and ggml falls back to the CPU backend.
+
+```bash
+ldd /content/llama/libggml-cuda.so | grep 'not found'
+#   libcudart.so.12 => not found
+#   libcublas.so.12 => not found
+#   libcublasLt.so.12 => not found
+```
+
+The release ships the exact runtime — install it flat next to the binaries:
+
+```bash
+BASE=https://github.com/ggml-org/llama.cpp/releases/download/b13002
+curl -sL -o /tmp/lc.tar.gz $BASE/cudart-llama-b13002-bin-ubuntu-cuda-12.8-x64.tar.gz
+tar -xzf /tmp/lc.tar.gz -C /content/llama --strip-components=1   # 594 MB
+```
+
+Two filename traps: the asset is `cudart-llama-b13002-bin-ubuntu-cuda-12.8-x64.tar.gz`
+(not `cudart-llama-bin-win-...`, which 404s to a 9-byte "Not found"), and the tarball
+has a top-level directory, so `--strip-components=1` is required or the `.so.12`
+files land one level too deep and the loader still misses them.
+
+**Verify GPU residency, do not assume it.** After every start:
+
+```bash
+nvidia-smi --query-gpu=memory.used --format=csv,noheader   # must be ~14 000 MiB
+```
+
+`setup.sh` aborts if `llama-cli --list-devices` does not list `CUDA0`, and the cold
+rebuild script exits if the loaded server holds under 8 000 MiB, so neither path can
+report success on the CPU fallback. With the runtime installed and the SM clock
+locked the same model reads **43.3 tok/s** short-context, against 1.2 tok/s on the
+silent CPU path — a 36× difference hiding behind a 200 response.
+
 ## What does not work: tqLLM + native MTP on a T4
 
 tqLLM is the only engine that runs Qwen4's built-in `nextn` MTP head (llama.cpp
@@ -109,8 +153,9 @@ the part that decides whether it fits at all:
 
 ## The speed ceiling, measured
 
-Decode on this card is one number: **~70 GB/s of effective weight bandwidth**, and
-everything follows from it. The model reads 2.23 GB of weights per decoded token:
+Decode on this card is one number: **~105 GB/s of effective weight bandwidth** (91% GPU
+busy × 2.23 GB per token), and everything else follows from it. The model reads 2.23 GB
+of weights per decoded token:
 
 | group | bytes | read when |
 |---|---|---|
@@ -180,10 +225,20 @@ starts.
 
 ### The wall, in one line
 
-200 tok/s × 2.23 GB of weights per token = **446 GB/s**. The T4's HBM2 peak is
-**320 GB/s**. That is 1.4× more bandwidth than the card physically has, before any
-KV traffic and before any kernel inefficiency — so 200 tok/s is impossible on a T4
-for this model *at any context, in any engine*. 500 tok/s would need 1 115 GB/s.
+**Single-stream.** 200 tok/s × 2.23 GB of weights per token = **446 GB/s**. The T4's
+HBM2 peak is **320 GB/s**. One stream emits one token per weight pass, so 200 tok/s
+single-stream is 1.4× more bandwidth than the card physically has, before any KV
+traffic and before any kernel inefficiency — impossible at any context, in any
+engine. 500 tok/s would need 1 115 GB/s. Measured single-stream at 200K is 12.3
+tok/s, and the arithmetic ceiling there is ~11–14 tok/s because the indexer adds
+~60 ms on top of the 29 ms weight pass.
+
+**Aggregate is a different regime, and it is not bounded by that number.** A batched
+step reads the weights **once** and emits up to N tokens, so aggregate bandwidth per
+token is 2.23/N GB. At np=8 the server runs 8.45 steps/s = ~19 GB/s of weight traffic
+— 6% of peak — which means np=8 is latency-bound, not bandwidth-bound. Aggregate
+throughput therefore stays open in a way single-stream does not: the measured 67.6
+tok/s at np=8 is a floor set by kernel scaling, not a physical ceiling.
 
 ### What was tried against it, and what each returned
 
@@ -191,6 +246,7 @@ for this model *at any context, in any engine*. 500 tok/s would need 1 115 GB/s.
 |---|---|
 | baseline, 200K q8_0 KV | **35.02 tok/s** (cold first answer: 32.9 — always warm before judging) |
 | `nvidia-smi -lgc 1590,1590` | **39.22 tok/s** — +12%, shipped |
+| + the CUDA 12.8 runtime actually installed | **43.1 tok/s** (23.2 ms/token) — see the CUDA-13 trap above |
 | `-ctk q4_0 -ctv q4_0` at 93K | 18.03 vs 18.10 — KV precision is speed-neutral |
 | `--spec-type draft-mtp` n=3 / n=5 / n=8 | 23.95 / 16.98 / slower — draft acceptance 0.50 |
 | `--spec-type ngram-cache` | 23.60 (numbers) / 28.25 (prose) |
@@ -200,6 +256,10 @@ for this model *at any context, in any engine*. 500 tok/s would need 1 115 GB/s.
 | `np=2` / `np=4` at 200K | 40.9 / **54.5 tok/s aggregate** (sublinear) |
 | `np=8` + q4_0 KV | **67.6 tok/s aggregate**, 13 905 MiB |
 | `--override-kv ...indexer.top_k` 2048 → 256 → 128 | **20.43 / 20.43 / 20.13 tok/s at 82K — null** |
+| `--spec-type draft-dflash2` n_max=4, q8_0 KV at 200K | **does not load**: `cudaMalloc failed` for its 511 MiB graph (1 325 MiB free) |
+| `--spec-type draft-dflash2` n_max=4, q4_0 KV at 200K | loads at 13 801 MiB, **27.2 tok/s vs 43.0 plain — 0.63×**, and **not bit-exact** |
+| `-np 8` at 200K q8_0 KV | **fails to load**: prefill compute buffers want 1 490 MiB, 1 080 free |
+| `-np 2` at 200K q8_0 KV | loads, 14 277 MiB — the most concurrency q8_0 allows at 200K |
 
 Two of those need a note. `top_k` was the one lever that looked like it should work:
 the publisher of the DFlash2 draft reports prefill 671 → 2 361 tok/s at `top_k=256`
@@ -222,7 +282,34 @@ predicted-null looks like when it lands. Their 3.5× prefill gain is a property 
 Vulkan's QSA path with f16 KV, not of CUDA.
 
 `np=8` allocating after the earlier note said it would not: with `--kv-unified` the
-slots share one cache, so extra slots cost only compute buffers.
+slots share one cache, so extra slots cost only compute buffers. That sentence was
+half right, and the half that was wrong matters: **n_seq_max scales the prefill
+compute buffer**, not just the cache. At 200K with q8_0 there are ~1 080 MiB free and
+`np=8` asks for a 1 490 MiB `CUDA0` graph, so it dies in `graph_reserve` —
+`failed to allocate compute pp buffers` — while `np=2` loads at 14 277 MiB. Concurrency
+above 2 at a 200K window therefore requires q4_0 KV, which is where the trade-off
+lives: q4_0 holds the same 200K cache in 12 785 MiB at np=1 (13 865 MiB at np=8), so
+the compute buffers fit — at the price of a rougher cache.
+
+The **DFlash2 block draft** deserved a real test — it is the one scheme whose cost is
+amortised rather than sequential — and it fails on both counts here. At the shipped
+q8_0 KV with 200K allocated there are 1 325 MiB free and its graph wants 511 MiB, so
+it dies in `ggml_gallocr_reserve_n_impl` with `cudaMalloc failed: out of memory`.
+At q4_0 KV it does load (13 801 MiB) and is then **slower than plain greedy**:
+
+| | plain | DFlash2 n_max=4 |
+|---|---|---|
+| decode | **43.0 tok/s** (23.3 ms/tok) | 27.2 tok/s (36.7 ms/tok) — 0.63× |
+| bit-exact vs plain, temp 0 | — | **2/3 prompts** |
+| draft acceptance | — | 0.15 / 0.92 / 0.14 / 0.48 |
+| mean accepted length | — | 1.6 – 4.7 tokens |
+
+Two conclusions. Prose acceptance around 0.15 means the verify pass is almost always
+wasted, and the draft's own 0.43 GB pass is paid every step — that is where the 37%
+goes. And the third prompt diverged from plain greedy at the first sentence, so the
+publisher's "bit-exact greedy parity" does not hold on this build: a speculative
+decoder that changes the answer cannot ship under a no-quality-loss rule, whatever
+its speed. Structural text (the 0.92-acceptance case) would win, but only there.
 
 Every speculation scheme loses for the same reason so far: the per-step cost is large
 and fixed, so adding *sequential* draft steps can only subtract. Batching amortises it
@@ -232,19 +319,67 @@ of drafted tokens. It is the next measurement, not a result.
 
 ### What each target actually requires
 
-At a full 200K window the token stream is 6.33 GB, so:
+The model is hybrid QSA, so a token at depth does **not** stream the 200K cache. What
+one token actually costs:
 
-| tok/s wanted | bandwidth at 100% | at a realistic 70% | card that has it |
-|---|---|---|---|
-| 33 (today) | 210 GB/s | 300 GB/s | T4 (320 peak) |
-| 100 | 633 GB/s | 904 GB/s | L4 no, A10G no |
-| 200 | 1 266 GB/s | 1 809 GB/s | A100-40G (1 555) borderline, RTX PRO 6000 (1 792) |
-| 500 | 3 165 GB/s | 4 521 GB/s | H100 SXM (3 350) no, H200 (4 800) yes |
+| item | bytes | grows with context? |
+|---|---|---|
+| weights (MoE 8-of-256, attn, output, PLE rows) | **2.23 GB** | no |
+| attended KV: `indexer_top_k` pooled cells × 10 full-attention layers | tens of MB | **no** — hard-capped at 2 048 cells |
+| indexer scoring over *all* pooled blocks | compute, not bytes | **yes, O(ctx)** |
 
-**A T4 cannot reach 100 tok/s on this model at any context, and cannot reach 200
-tok/s at 200K on any model that keeps this quality.** The 320 GB/s bus sets a hard
-ceiling of 143 tok/s at zero context and 50 tok/s at a full 200K window, before
-kernel inefficiency. This is arithmetic about bytes, not a tuning problem.
+`src/models/qwen4exp.cpp` fixes the selection at
+`n_sel = kpool*min(n_pool, indexer_top_k/kpool) + kpool - 1`, so at most
+`indexer_top_k` (2 048) cells are ever attended. That is exactly why halving the KV
+width changed nothing (q4_0 18.03 vs q8_0 18.10 at 93K): the bytes were never the cost.
+
+The arithmetic therefore splits, and the first version of this note got that wrong by
+assuming a dense KV:
+
+- **200 tok/s is excluded everywhere.** 2.23 GB/token × 200 = 446 GB/s against a
+  320 GB/s HBM2 bus — 1.4× over the card at *zero* context. 300 and 500 tok/s are the
+  same argument with bigger numbers.
+- **100 tok/s is *not* excluded by bytes at 200K.** It needs the 2.23 GB weight read
+  to run at 223 GB/s (70% of peak) and the O(ctx) indexer step to cost under ~3 ms.
+  Neither is a hardware wall; both are kernel work this engine has not done.
+- **What blocks it today is measured, not assumed.** The GPU is 91% busy and moves
+  2.23 GB in 21.3 ms → **105 GB/s**, so the MoE GEMV for IQ2_XXS runs at a third of
+  peak and caps the run at **~47 tok/s even with perfect scheduling**. Separately the
+  indexer step costs ~58 ms/token at 171K (81.8 ms total, ~23.8 ms of it weights),
+  which is what turns 43 tok/s into 12.
+
+The honest bound: a hand-written MoE GEMV and indexer could plausibly approach 100
+tok/s at short context; at a full 200K the indexer would have to get ~20× cheaper
+first. 200 tok/s and above is not reachable on this card in any engine.
+
+### The gap is inside the kernel, measured rather than assumed
+
+It is tempting to blame scheduling — the host gathers the 11.52 GB
+`per_layer_token_embd` table for every token, so the GPU might be waiting on the CPU.
+Two measurements say it is not:
+
+| test | result |
+|---|---|
+| disk traffic during decode | **0.46 MB/token, 14.7 MB/s** — the PLE is fully in page cache |
+| preload all 12.38 GB of host-side tensors | 34.3 → 37.8 tok/s, i.e. **noise** (both below the warm 43.3) |
+| GPU utilisation during a warm 192-token decode | **91.1% average, 95% peak** |
+
+At 91% busy the GPU is already the executor, and 100% would cap the run at **47.0
+tok/s**, not 100. The 21.3 ms of actual GPU work per token moves 2.23 GB, which is
+**105 GB/s** against a 320 GB/s card: the MoE GEMV for IQ2_XXS is running at about a
+third of peak and that is where the missing time lives. Threads, ubatch, KV precision
+and preloading were all measured as null for the same reason — none of them touch that
+kernel.
+
+The measured points are the publishable result: **43.3 tok/s short context, 12.3 at
+171K, 60.3 aggregate at np=8 with q4_0 KV** (an earlier 67.6 used shorter outputs).
+
+There is a second, independent wall that no engine can move: **200K of context is
+single-concurrency on a 16 GB card.** Growing the cache from 16K to 200K costs
+3 138 MiB at q8_0 — about **17 KB per token** — and the weights already hold ~11 GB
+of the 15.36 GB. With 1 325 MiB left there is no room for a second 200K stream, so
+aggregate throughput and a 200K window are mutually exclusive here by VRAM, not by
+scheduling.
 
 The account was checked for a bigger card on 2026-12-05: `A100`, `G4`, `H100`,
 `L4` and `V6E1` all return HTTP 400 (not entitled), `V5E1` returns 503. T4 is the
