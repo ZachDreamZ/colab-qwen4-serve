@@ -343,14 +343,121 @@ assuming a dense KV:
   to run at 223 GB/s (70% of peak) and the O(ctx) indexer step to cost under ~3 ms.
   Neither is a hardware wall; both are kernel work this engine has not done.
 - **What blocks it today is measured, not assumed.** The GPU is 91% busy and moves
-  2.23 GB in 21.3 ms → **105 GB/s**, so the MoE GEMV for IQ2_XXS runs at a third of
-  peak and caps the run at **~47 tok/s even with perfect scheduling**. Separately the
-  indexer step costs ~58 ms/token at 171K (81.8 ms total, ~23.8 ms of it weights),
-  which is what turns 43 tok/s into 12.
+  2.23 GB in 21.3 ms → **105 GB/s**, capping the run at **~47 tok/s even with perfect
+  scheduling**. A hand-written kernel was then benchmarked against that number, so the
+  ceiling is not an inference (see below).
 
-The honest bound: a hand-written MoE GEMV and indexer could plausibly approach 100
-tok/s at short context; at a full 200K the indexer would have to get ~20× cheaper
-first. 200 tok/s and above is not reachable on this card in any engine.
+### The format is arithmetic-bound, and the best layout is only 1.35×
+
+llama.cpp's MoE path being well off peak invites the obvious fix: write a faster GEMV.
+Before doing that, CUDA kernels were compiled with the image's own `nvcc 13.0` and run on
+the T4 under `nvidia-smi -lgc 1590,1590`, each reading the same 2.23 GB — one token's
+worth of weights. All of these are **locked-clock, same-binary A/B**, after an earlier
+round was confounded by running half the kernels at default clocks:
+
+| kernel | GB/s | notes |
+|---|---|---|
+| pure `uint4` stream, no dequant | **273.4–279.1** | the card's real ceiling; stable to 0.1% across runs |
+| `k_packed` — llama.cpp's 66-byte stride | **109.3–112.8** | 2-byte granular loads |
+| `k_group8` — 8 blocks per 528-byte record | **147.5–152.8** | 512 B payloads + 16 B aux, one contiguous stream |
+| `k_pad80` — payload padded to 16 B, 80-byte stride | 92.7 | +21% bytes, worse than unpadded |
+| `k_split` — payloads and scales in two arrays | 82.0 | second stream defeats the burst |
+| `k_group8` with the dequant removed | 273.4 | loads only |
+| `k_group8` with 4 masks instead of 64 extracts | 268.2 | |
+
+Three results that matter:
+
+1. **The 2-bit dequant is the binding constraint, not the bus.** The same loads with the
+   arithmetic removed run at 273 GB/s; with the real 64-extract+fma inner loop they run
+   at 147–153. That is **79% ALU overhead**, so no layout reaches the 279 GB/s stream.
+2. **`k_group8` is only 1.31–1.40× llama.cpp's layout**, not the 1.87× an earlier outlier
+   suggested. That 205.6 GB/s measurement could not be reproduced in 12 further attempts
+   and is withdrawn. A/B with a 2.7 GB dummy buffer allocated and freed showed the extra
+   residency made the kernel *faster* (150.7 vs 147.5), so memory placement is not the
+   variable — the outlier was noise.
+3. **llama.cpp is already at ~88% of what its layout allows.** In-server it moves
+   2.25 GB in 23.1 ms = 97 GB/s, against 109–113 GB/s for the same layout measured in
+   isolation. There is no large win sitting in the existing kernel.
+
+The practical ceiling of a port: 2.25 GB at 152 GB/s = 14.8 ms of weight read, plus the
+~2.7 ms of non-weight work in a step = 17.5 ms → **~57 tok/s short-context**, up from 43.3.
+Real, worth having, and still 43% short of 100.
+
+So the honest bound: single-stream 100 tok/s needs 225 GB/s of weight read = 81% of a pure
+memcpy, while the best 2-bit GEMV measured is 55% of it. 200 tok/s at 446 GB/s is over the
+320 GB/s bus at *zero* context in any layout.
+
+**The card is the variable.** At the same 55% efficiency, an A100-class part (1 555 GB/s)
+would move 2.25 GB in 2.6 ms — 380 tok/s implied. NVFP4 does not help here either: the
+uncensored NVFP4 builds that exist (`dealignai/Qwen4-35B-A3B-UNCENSORED-NVFP4`, `Shockem`,
+`kitaniai`) are modelopt/GPTQ safetensors tagged `blackwell`, with no GGUF, and llama.cpp
+gates its native FP4 path behind `blackwell_mma_available(cc)`. Byte-wise an all-NVFP4
+build reads 1.90 GB/token against 2.25 today (0.84×), so it would have to be 1.19× faster
+per byte on a path with twice the codebook lookups. Wrong card, not wrong model.
+
+### Batching amortises the read, but only 2×
+
+That leaves one lever: make a single weight read produce more than one token. With
+`-np N` and N concurrent streams on short prompts, the QSA indexer costs nothing, so
+this isolates the amortisation:
+
+| np | KV | aggregate | per step (N tokens) | vs 1 stream |
+|---|---|---|---|---|
+| 1 | q8_0 | 34.0 | 26.3 ms | 1.00× |
+| 2 | q8_0 | 52.1 | 33.4 ms | 1.53× |
+| 4 | q4_0 | **69.7** | 51.1 ms | **2.05×** |
+| 8 | q4_0 | 62.8 | 88.8 ms | 1.85× |
+
+Four streams buy 2.05× aggregate (69.7 tok/s total, 17.4 each). It does not go higher
+because the step is not purely a weight read: going from 1 to 4 streams doubles the
+step time (26.3 → 51.1 ms) while producing 4 tokens, so the per-step weight bandwidth
+falls to ~44 GB/s. The extra tokens bring their own per-token work — attention, the
+LM head, sampling — and that scales with N. np=8 is past the knee and one straggler
+drags the aggregate down.
+
+So batching is a real 2× but it is not a route to 100 tok/s single-stream, and it
+costs the 200K window (four streams share it). The remaining option is speculative
+decode, where the MTP head proposes k tokens and the target verifies them in one
+pass — that keeps output identical *and* keeps one sequence owning the full window.
+
+### MTP is present, and it is slower and not exact
+
+The model was trained with a multi-token-prediction head, and it really is in the
+file: `blk.40.nextn.eh_proj`, `nextn.enorm`, `nextn.hnorm`, `nextn.hc_head_*`
+(41 blocks = 40 decoder + 1 MTP), and the binary accepts `--spec-type draft-mtp`.
+So the idea is supported end to end. Measured, at 32K:
+
+| config | tok/s | vs baseline |
+|---|---|---|
+| no speculation | 38.6 | 1.00× |
+| `--spec-type draft-mtp` | **36.3** | **0.94×** |
+
+Draft acceptance was 0.33–0.64 with a mean draft length of 2.0–2.8, so the MTP head
+barely predicts past one token and the extra layer costs more than it saves. Worse,
+it is **not output-preserving**: on 1 of 6 prompts the generated text differed from
+greedy decoding (`'...Convert 45 minutes'` became `'...= 60 km'`). Under "no loss in
+quality" that alone disqualifies it, independent of speed.
+
+At 204800 it also cannot initialise: the draft context dies on a 100 MiB `cudaMalloc`
+with the q8_0 KV resident, and `-ub 256` and `--spec-draft-ngl 0` both fail earlier
+on compute buffers. MTP is a dead end on this card and this build.
+
+Earlier, `draft-dflash2` measured 27.2 vs 43.0 tok/s (0.63×) and was not bit-exact on
+2 of 3 prompts. Two independent speculation paths, both slower and both inexact; the
+remaining speed levers are exhausted.
+
+### What is actually left
+
+| option | ceiling | status |
+|---|---|---|
+| faster IQ2_XXS GEMV | 152 GB/s measured = ~57 tok/s in-server | **1.35×**, measured; short of 100 |
+| NVFP4 build | 1.90 GB/token (0.84×) on a Blackwell-only path | wrong card: no GGUF, no FP4 units on sm_75 |
+| batched decode | 2.05× aggregate at np=4 | measured, costs the 200K window |
+| MTP | 0.94×, inexact | measured, rejected |
+| DFlash2 | 0.63×, inexact | measured, rejected |
+| lower quant (IQ1) | ~60 tok/s, worse quality | excluded by the brief |
+| 100 tok/s single stream | needs 225 GB/s = 81% of memcpy | best 2-bit kernel reaches 55% |
+| 200/300/500 tok/s | 446+ GB/s vs 320 GB/s bus | arithmetically impossible |
 
 ### The gap is inside the kernel, measured rather than assumed
 
@@ -365,11 +472,11 @@ Two measurements say it is not:
 | GPU utilisation during a warm 192-token decode | **91.1% average, 95% peak** |
 
 At 91% busy the GPU is already the executor, and 100% would cap the run at **47.0
-tok/s**, not 100. The 21.3 ms of actual GPU work per token moves 2.23 GB, which is
-**105 GB/s** against a 320 GB/s card: the MoE GEMV for IQ2_XXS is running at about a
-third of peak and that is where the missing time lives. Threads, ubatch, KV precision
-and preloading were all measured as null for the same reason — none of them touch that
-kernel.
+tok/s**, not 100. The 21.3 ms of actual GPU work per token moves 2.25 GB, which is
+**97 GB/s** against a 279 GB/s stream: the IQ2_XXS GEMV is running at about a third of
+peak and that is where the missing time lives. Threads, ubatch, KV precision and
+preloading were all measured as null for the same reason — none of them touch that
+kernel, and the kernel itself is ALU-bound (79% over raw loads), not bus-bound.
 
 The measured points are the publishable result: **43.3 tok/s short context, 12.3 at
 171K, 60.3 aggregate at np=8 with q4_0 KV** (an earlier 67.6 used shorter outputs).
