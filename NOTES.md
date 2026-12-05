@@ -522,11 +522,18 @@ remaining speed levers are exhausted.
 
 It is tempting to blame scheduling — the host gathers the 11.52 GB
 `per_layer_token_embd` table for every token, so the GPU might be waiting on the CPU.
-Two measurements say it is not:
+The file's own header bounds that: `ple.ngram_size=3` and `ple.heads_per_ngram=8` give
+16 gathered rows per token plus `(ple.conv_kernel-1)*ngram = 9` conv-history rows, and
+a row is 128 Q4_0 values. One cold row costs one 4 KB page, so the PLE can account for
+**at most ~25 pages, ~100 KB, per token**.
+
+An earlier version of this note recorded 0.46 MB/token of decode disk traffic and
+concluded the table was "fully in page cache". 0.46 MB is 112 pages, seven times the
+entire PLE budget, so that figure is not PLE traffic and cannot describe this layout;
+no method was recorded for it. It is dropped rather than reinterpreted. What remains:
 
 | test | result |
 |---|---|
-| disk traffic during decode | **0.46 MB/token, 14.7 MB/s** — the PLE is fully in page cache |
 | preload all 12.38 GB of host-side tensors | 34.3 → 37.8 tok/s, i.e. **noise** (both below the warm 43.3) |
 | GPU utilisation during a warm 192-token decode | **91.1% average, 95% peak** |
 
@@ -536,6 +543,12 @@ tok/s**, not 100. The 21.3 ms of actual GPU work per token moves 2.25 GB, which 
 peak and that is where the missing time lives. Threads, ubatch, KV precision and
 preloading were all measured as null for the same reason — none of them touch that
 kernel, and the kernel itself is ALU-bound (79% over raw loads), not bus-bound.
+
+`t4_disk.py` is the one piece still unmeasured on the card: 96 tokens twice with
+`cache_prompt=true`, reading `/proc/<pid>/io read_bytes` and the GGUF mapping's `Rss`
+from `smaps`. Its verdicts are keyed to the 25-page PLE budget above: `cached`
+(<4 pages), `ple-cold` (4-40, printing `ms_per_page` as the fault cost) and
+`foreign-io` (>40, meaning a tensor other than the PLE is read each token).
 
 The measured points are the publishable result: **43.3 tok/s short context on stock,
 29.6–31.1 tok/s at 201K with the compact-rows patch (12.3 stock at that depth), 60.3
