@@ -28,7 +28,7 @@ SERVE_CMD = (
     "-m " + MODEL + " --alias qwen4-35b-a3b-abliterated "
     "--host 127.0.0.1 --port " + str(PORT) + " --api-key " + KEY + " "
     "--jinja -ngl 99 --lazy-mode on -lm mmap -fa on -ctk q8_0 -ctv q8_0 "
-    "-c " + CTX + " -np 1 --kv-unified --no-warmup -t 4 -b 2048 -ub 512 "
+    "-c " + CTX + " -np 1 --kv-unified --no-warmup -t 4 -b 2048 -ub 1024 "
     "--no-mmproj --reasoning off "
     "> /content/serve.log 2>&1 < /dev/null & echo started"
 )

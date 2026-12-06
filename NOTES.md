@@ -241,6 +241,47 @@ retrieved correctly at **194 239** and **201 421** prompt tokens. Greedy token
 *identity* is not a valid equivalence test here — the compact path sums the same cells
 in top-k order, so reassociation alone can flip a near-tie.
 
+### V2 on the card, against stock, at the shipping ub
+
+The V2 build was finally run on a T4 on 2026-12-06 (browser-assigned runtime — the
+CLI's `assign` returned 503 all day). Same instance, same 200K q8_0 KV, locked clock,
+`-b 2048 -ub 1024`, patched vs stock `libllama` swapped in place, one script:
+
+| prompt tokens | stock | V2 | delta |
+|---|---|---|---|
+| 925 (steady, `cache_prompt`) | 29.86 ms/tok | **24.68 ms/tok** | −17% |
+| 9 307 | 31.68 | 31.57 | −0.3% |
+| 20 000 | 34.43 | 31.65 | −8.1% |
+| 40 000 | 43.10 | 33.13 | **−23.1%** |
+| 194 239 | 99.79 (V1 session) | 33.85 | **2.9×** |
+
+`STATE cross p1k=29.12 s1k=29.86 p8k=31.57 s8k=31.68 p20k=31.65 s20k=34.43 p40k=33.13
+s40k=43.10 slower=none restore=True`. The patch is slower than stock at no depth, and
+the gap opens where the dense mask would have grown. The gate line confirms the split:
+`[QSA_ROWS] off n_pool=1856` on the short prompt, `[QSA_ROWS] on n_pool=51264
+n_sel=2051` at 194K.
+
+Full gate on the shipping config (`STATE v2 chat=200 checks=8/8 needle=correct
+rows=off,on short=30.8 mid=31.9 deep=33.9 info=yes`): 8/8 exact answers, needle
+`TANGO-7741-ORCHID` correct at 194 239 prompt tokens, decode 33.85 ms/token (29.5
+tok/s) after a 526 s prefill.
+
+**The floor is not disk.** `t4_disk.py` sampled `/proc/<pid>/io` around two 96-token
+steady decodes at 925 prompt tokens: round 2 read **0 B/token** from storage and
+touched **0 new gguf pages**, `STATE disk ... ms_per_tok=24.68 ms_per_page=0.00
+verdict=cached`. The GGUF header bounds a cold PLE row gather at ~25 pages (~100 KB)
+per token, and the probe returned two orders of magnitude below that, so the 11.52 GB
+table is fully page-cached and the floor is GPU-side.
+
+**Streaming ubatch is worth 10% on prefill.** `t4_prefill_tune.py` swept 512 / 1024 /
+2048 at 40K: `STATE best_ub=1024 p512=628.5 p1024=693.5 p2048=na` (2048 will not start
+with 200K of q8_0 KV resident). The 194 239-token prefill fell **587 s → 526 s**
+(331 → 369 tok/s; at 28K the same ub does 791 tok/s, so attention is what eats the
+depth). Decode at depth also improved, 35.68 → 33.85 ms/tok. One sample each, and V1
+decode varied ±2 ms, so treat the decode delta as directionally real, the prefill delta
+as solid. `/content/ub` carries the winner and every cold-start template now defaults
+to 1024.
+
 ### Why 80 GB/s and not 320
 
 The card is **power-bound, not bandwidth-, thermal- or clock-capped**:
@@ -269,9 +310,10 @@ IQ2_XXS has to be decompressed through a 256-entry grid LUT on the way out. CUDA
 graphs already collapse the 41 layers into one launch (the server logs
 `graphs reused = 404`), so launch overhead is not the gap.
 
-Prefill runs at **381–632 tok/s** on the same weights because 512 tokens amortise
+Prefill runs at **381–791 tok/s** on the same weights because 512+ tokens amortise
 each layer pass; decode cannot, because every layer must finish before the next
-starts.
+starts. At ub=1024 the 194K prefill still only manages 369 tok/s — attention over the
+cache, not the weight pass, is what costs at depth.
 
 ### The wall, in one line
 

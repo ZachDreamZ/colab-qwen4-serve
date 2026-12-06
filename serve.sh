@@ -35,6 +35,7 @@ setsid nohup /content/llama/llama-server \
   --kv-unified \
   --no-warmup \
   -t 4 \
+  -b 2048 -ub 1024 \
   --no-mmproj \
   --reasoning off \
   > /content/serve.log 2>&1 < /dev/null &

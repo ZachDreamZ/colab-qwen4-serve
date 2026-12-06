@@ -78,7 +78,7 @@ LD_LIBRARY_PATH=/content/llama:/usr/lib64-nvidia \
   --kv-unified \
   --no-warmup \
   -t 4 \
-  -b 2048 -ub 512 \
+  -b 2048 -ub 1024 \
   --no-mmproj \
   --reasoning off
 ```
@@ -249,3 +249,8 @@ Authorization: Bearer $API_KEY
 | `patch-qsa-rows.py` | the decode patch: compact `kv_rows` + mask for the QSA graph, host-only rebuild |
 | `watchdog.py` | health check; restarts `llama-server` / `cloudflared` and rewrites the tunnel URL |
 | `NOTES.md` | measured runs, what was tried, what did not fit |
+| `tools/t4_stage_patch.py` | full stage on a fresh VM: download, apply `patch-qsa-rows.py`, build, serve, tunnel |
+| `tools/t4_gate_v2.py` | correctness + depth gate (8/8, needle at ~194K, rows on/off evidence) |
+| `tools/t4_disk.py` | is the decode floor disk or GPU? (`/proc/<pid>/io` around steady decode) |
+| `tools/t4_prefill_tune.py` | sweep `-ub` 512/1024/2048 at 40K, persist the winner to `/content/ub` |
+| `tools/t4_cross.py` | patched vs stock decode at 1K/8K/20K/40K in one session |
