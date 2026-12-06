@@ -254,3 +254,4 @@ Authorization: Bearer $API_KEY
 | `tools/t4_disk.py` | is the decode floor disk or GPU? (`/proc/<pid>/io` around steady decode) |
 | `tools/t4_prefill_tune.py` | sweep `-ub` 512/1024/2048 at 40K, persist the winner to `/content/ub` |
 | `tools/t4_cross.py` | patched vs stock decode at 1K/8K/20K/40K in one session |
+| `tools/gs_stage.py` | GSQ-RCO IQ2_S stage: split GGUF + BF16 n-gram table, patched libllama, serve at 176K q8_0 |

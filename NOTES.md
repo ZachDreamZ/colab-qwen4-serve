@@ -618,3 +618,41 @@ after that                     : 0.5 – 1.9 s
 ```
 
 Keep the slot warm; do not judge the server by its first answer.
+
+## GSQ-RCO IQ2_S on the T4 (2026-12-06)
+
+The ISTA-DASLab GSQ-RCO GGUFs (`IQ2_S` at 2.75 bpw, `IQ3_XXS` at 3.25 bpw) were
+served through the cookbook path in their card: standard split GGUF in llama.cpp,
+`-ngl 99`, the n-gram table as file 2 of 2. `tools/gs_stage.py` stages one build
+end-to-end (prebuilt b13002 + cudart, patched host `libllama`, model + BF16 n-gram
+downloads size-verified, tunnel). Measured on the same T4, locked clock:
+
+| config | result |
+|---|---|
+| 32K, q8_0 KV, ub 512 | READY 12 129 MiB; 8/8 exact; short decode 30.9 ms/token |
+| 128K, q8_0 KV, ub 512 | READY 13 785 MiB; needle correct at 99 091 tokens; deep 34.05 ms/token |
+| 200K, q4_0 KV, ub 512 | READY 13 773 MiB; needle correct at 194 239; **deep 74.60 ms/token** |
+| 200K, q8_0 KV, ub 1024/512 | OOM at compute-buffer reserve (1 273 / 853 MiB) |
+| 200K, q8_0 KV, ub 256 | READY 14 813 MiB, then **CUDA-graph instantiation OOM** on first decode |
+| **176K, q8_0 KV, ub 256** | **READY 14 419 MiB; 8/8; needle correct at 170 641; deep 34.71 ms/token** |
+
+Findings:
+
+- **200K at q8_0 does not fit this build.** IQ2_S keeps 11.88 GB on-GPU before KV;
+  q8_0 KV costs ~17–20 KB/token, so 200K leaves <600 MiB — below both the compute
+  reserve and the CUDA-graph pool. The AtomicChat IQ2_XXS build fit 200K q8_0 only
+  because its resident weights were ~0.5 GiB lighter.
+- **q4_0 KV fits 200K but taxes decode hard**: mid-context decode slowed 32.4 → 37.6
+  ms/token and deep (194K) hit 74.60 ms/token, over 2× the q8_0 rate at 99K. The
+  needle still retrieved correctly at 194 239 tokens, so q4_0 is a capacity fallback,
+  not a serving default.
+- **176K at q8_0 / ub 256 is the working point**: flat ~30 ms/token to 38K, 34.71
+  ms/token at 170K, needle correct. Prefill of the 170K needle took 576 s at ub 256.
+- **MTP speculative decoding crashes on first decode** at 128K (`--spec-type draft-mtp`),
+  same graph-instantiation OOM signature (only ~489 MiB free after the draft loads).
+  Combined with the earlier 0.94× MTP measurement on the other build, MTP stays off.
+- The compact-rows patch applies unchanged (same `qwen4exp` graph code): gate log
+  shows `[QSA_ROWS] off` at 7K tokens and `on` at 194K, as designed.
+
+`STATE gscheck checks=8/8` and `STATE gsdeep2 needle_ptok=170641 deep_ms=34.71` are
+the headline lines for the 176K configuration.
