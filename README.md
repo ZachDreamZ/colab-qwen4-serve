@@ -7,6 +7,20 @@ No pay-per-hour GPU. No A100. A T4 that Google gives away.
 
 ---
 
+## Models served/tested in this repo
+
+Full inventory — links, exact sizes, configs, benchmarks with provenance
+(measured here vs vendor-reported): **[MODELS.md](MODELS.md)**.
+
+| model | format | status on the T4 |
+|---|---|---|
+| [AtomicChat Qwen4-35B-A3B-Uncensored AD-IQ2_XXS](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | GGUF, 23.1 GB | **serving** — 200K ctx, gate 8/8, needle @194K, deep 33.9 ms/tok |
+| [ISTA-DASLab GSQ-RCO IQ2_S](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) (+ BF16 n-gram table) | GGUF split, 2.75 bpw | **served** — 176K q8_0 working point, needle @170,641, deep 34.7 ms/tok (`tools/gs_stage.py`) |
+| [ISTA-DASLab GSQ-RCO Q2_K_XL / IQ3_XXS / IQ3_S](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) | GGUF split, 3.0–3.5 bpw | listed in MODELS.md with vendor benchmarks; not yet run here |
+| [Mia-AiLab Qwen4-35B-A3B-EXL3-2.0bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw) | EXL3 safetensors, 53.2 GB | attempted via ExLlamaV3 — loads/generates but output garbage on sm_75; root-cause hunt documented in MODELS.md |
+
+---
+
 ## The machine
 
 | | |
@@ -256,3 +270,6 @@ Authorization: Bearer $API_KEY
 | `tools/t4_prefill_tune.py` | sweep `-ub` 512/1024/2048 at 40K, persist the winner to `/content/ub` |
 | `tools/t4_cross.py` | patched vs stock decode at 1K/8K/20K/40K in one session |
 | `tools/gs_stage.py` | GSQ-RCO IQ2_S stage: split GGUF + BF16 n-gram table, patched libllama, serve at 176K q8_0 |
+| `tools/exl3_stage_all.sh` | Mia EXL3 2.0bpw stage: ExLlamaV3 (pinned commit) + JIT build + download + HC patch |
+| `tools/exl3_patch_hc.py` | dequantize EXL3-stored hyper-connection mixers at load (upstream loader gap) |
+| `tools/exl3_ref_decode.py` | numpy reference EXL3 dequantizer from the format spec (kernel verification) |
