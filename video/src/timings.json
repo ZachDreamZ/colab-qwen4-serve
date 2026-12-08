@@ -1,0 +1,98 @@
+{
+  "fps": 30,
+  "durationSeconds": 253.992,
+  "audio": "narration.m4a",
+  "scenes": [
+    {
+      "index": 0,
+      "text": "A thirty-five-billion-parameter mixture-of-experts model, a 200,000-token context window, and a free T4 GPU with sixteen gigabytes of memory. That is the constraint this project was built around.",
+      "start": 0.0,
+      "end": 13.824,
+      "duration": 13.824
+    },
+    {
+      "index": 1,
+      "text": "The first surprise was not the model. It was the runtime. Colab ships CUDA thirteen, while the prebuilt llama.cpp binary expects CUDA twelve point eight. The CUDA backend fails to load silently, the server still answers with HTTP two hundred, and the model runs on the CPU at one point two tokens per second.",
+      "start": 13.824,
+      "end": 36.312,
+      "duration": 22.488
+    },
+    {
+      "index": 2,
+      "text": "The fix was installing the exact matching runtime, then verifying GPU residency with nvidia-smi after every start instead of trusting the health endpoint.",
+      "start": 36.312,
+      "end": 46.152,
+      "duration": 9.84
+    },
+    {
+      "index": 3,
+      "text": "The weights had to be quantized. At bf16 the model is roughly seventy gigabytes. The chosen build is IQ2_XXS, about two and a quarter gigabytes read per decoded token. Quantization was not needed for the cache: q8 zero KV fits the full 200K window in about two and a half gigabytes, while f16 KV needs over five and only fits to 150K on the card.",
+      "start": 46.152,
+      "end": 73.992,
+      "duration": 27.84
+    },
+    {
+      "index": 4,
+      "text": "Then came the real result. At long context, decode slowed from thirty-five milliseconds per token to nearly a hundred. The assumption was that the KV cache was being streamed. It was not. Halving the KV precision changed nothing at all.",
+      "start": 73.992,
+      "end": 91.944,
+      "duration": 17.952
+    },
+    {
+      "index": 5,
+      "text": "The model uses sparse QSA attention: at most two thousand pooled cells are ever attended. The cost was a dense mask that forced flash attention to scan every key in the cache, even after selection had already picked the winners.",
+      "start": 91.944,
+      "end": 106.44,
+      "duration": 14.496
+    },
+    {
+      "index": 6,
+      "text": "The patch hands flash attention the compact selected-cell list instead of the full cache. Prefill is untouched and short prompts keep the original path. At 201,000 prompt tokens, decode fell from ninety-nine point eight milliseconds to roughly thirty-three: a two point nine times speedup, with the depth curve flat from 8K to 200K.",
+      "start": 106.44,
+      "end": 128.952,
+      "duration": 22.512
+    },
+    {
+      "index": 7,
+      "text": "Quality was not assumed. Eight of eight exact-answer checks passed, and a needle hidden at 194,000 tokens was retrieved correctly. The patched build was measured against stock at every depth and was never slower.",
+      "start": 128.952,
+      "end": 143.904,
+      "duration": 14.952
+    },
+    {
+      "index": 8,
+      "text": "Other levers were tested and rejected with numbers. Native MTP speculation ran at zero point nine four times baseline and changed the answer on one prompt in six. DFlash2 ran at zero point six three times and was not bit-exact. Lower top-k was a predicted null. Batching is worth two times aggregate throughput, but concurrent streams cannot share a 200K window on this card.",
+      "start": 143.904,
+      "end": 171.144,
+      "duration": 27.24
+    },
+    {
+      "index": 9,
+      "text": "A second quantized build, the GSQ-RCO IQ2_S, was served through its own cookbook with a BF16 n-gram table. It fits 176K tokens at q8 zero, retrieves a needle at 170,000, and decodes at thirty-four point seven milliseconds. Full 200K does not fit that build, and q4 zero KV fits but doubles deep decode latency.",
+      "start": 171.144,
+      "end": 198.432,
+      "duration": 27.288
+    },
+    {
+      "index": 10,
+      "text": "The EXL3 path was the hardest. Upstream ExLlamaV3 handles the architecture and emulates the required matrix instruction on Turing. Kernels for the hyperconnection mixer, expert projections and normalization were verified bit-correct against reference decoders, yet generation produced garbage.",
+      "start": 198.432,
+      "end": 218.28,
+      "duration": 19.848
+    },
+    {
+      "index": 11,
+      "text": "Unit tests then isolated two complementary ShortConv kernel faults: the token-major Triton path is wrong beyond one token, and the channel-major CUDA path returns wrong output at exactly one token. A seqlen-based routing fix is staged and awaiting final end-to-end confirmation.",
+      "start": 218.28,
+      "end": 236.664,
+      "duration": 18.384
+    },
+    {
+      "index": 12,
+      "text": "Everything measured is published in the repository, including the patch, the stage scripts, the kernel tests and a cached JIT bundle so a fresh Colab session does not spend an hour recompiling. The endpoint is intentionally described by its session, not by its key or address.",
+      "start": 236.664,
+      "end": 253.992,
+      "duration": 17.328
+    }
+  ]
+}

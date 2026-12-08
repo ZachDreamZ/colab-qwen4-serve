@@ -5,6 +5,11 @@ at **200K context**, with an OpenAI-compatible endpoint.
 
 No pay-per-hour GPU. No A100. A T4 that Google gives away.
 
+**Explainer video** (4:14, 1920×1080, H.264/AAC):
+[release asset](https://github.com/ZachDreamZ/colab-qwen4-serve/releases/tag/qwen4-t4-explainer-v1).
+Reproducible Remotion project and narration builder: [`video/`](video/),
+with locally generated `edge-tts` narration (no cloud TTS key needed).
+
 ---
 
 ## Models served/tested in this repo
