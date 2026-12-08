@@ -688,9 +688,46 @@ transpose the result back (v1 of the patch crashed on exactly that).
 
 **Status: end-to-end confirmation pending.** The first routed run crashed on
 the v1 transpose bug; the VM was reclaimed before the corrected v2 run
-returned output. Next T4 allocation: stage, apply `exl3_patch_conv2.py`,
-run a raw prompt, and only then gate-check (8/8, needle, tok/s) before
-calling EXL3 served. Combined-env ablations already ruled out as sole fixes:
-`EXL3_BC_GDN=0`, `EXL3_GDN_CONV_TOKEN_MAJOR=0` individually, PLE zero-out,
-HC fast-path off, grouped-MoE reconstruct forced, QSA/MLP/GDN zero-ablations,
-and template choice (`-mode raw` same garbage).
+returned output. The corrected dispatcher returns `(bsz, seqlen, dim)` in
+*every* branch, so neither routing branch may transpose its result back —
+a later v2 still crashed (`split_sizes=[2048,2048,4096]` vs input width 1)
+because of a transpose in the seq=1 branch; v3 removed it. v3 completes
+(`STATE testA_exit=0`) but output is still garbage, so the ShortConv fixes
+are necessary but not sufficient.
+
+### Second-pass source investigation (2026-12-08, READ of pinned upstream)
+
+A read-only investigation of the pinned commit found three sites not covered
+by the kernel unit tests. These are **source findings, not measured fixes**:
+
+1. **Fused decode MoE router** — `qwen4_exp.py:290-296` sets
+   `router_dtype = torch.float` (unique to Qwen4); `block_sparse_mlp.py:1102-1129`
+   arms `router_mode=1` and `:1151-1167` returns from `bc.run_bszN_routed`
+   before the grouped/reconstruct tiers at `:1275+`. Therefore the earlier
+   `EXL3_MOE_BATCH_RECON=0 EXL3_MOE_FUSED_ROWS=0` ablation never reached
+   decode, and `EXL3_ROUTING_FAST=0` only affects `bsz > 64`
+   (`block_sparse_mlp_routing.py:22-35`). The hand-written bsz=1 fp32
+   `routing_gemv_f32_kernel` (`routing.cu:777-809`) is untested here.
+   Bypass: `config.infer_params.no_reconstruct = True` before `model.load()`,
+   or one-line source patch `return False` at the top of `_bc_route_arm`.
+2. **Fused expert combine / shared-expert sigmoid gate** —
+   `blocksparse_mlp.cpp:93-111`, `exl3_moe_coop_kernel.cuh:887-955`.
+   `EXL3_MOE_SHARED_COOP=0` (`block_sparse_mlp.py:75,1839-1862`) disables it.
+3. **Config-class selection** — checkpoint keys live under `text_config`;
+   `Qwen4MoeVLConfig` (`qwen4_exp.py:119-125`) has
+   `arch_string="Qwen4MoeForConditionalGeneration"` and reads
+   `output_gate_type="sigmoid"`, `ple_layer_ids=[2]`, `indexer_head_dim=128`.
+   `Qwen4MoeConfig` (`:128-135`) would silently default these to
+   `silu`, `[]`, `256`. Selection is automatic from `config.json`, so this is
+   a verification item, not a proven fault. Live config check staged in
+   `tools/exl3_config_check.py`.
+
+Correction to an earlier note: upstream `-mode` in `examples/chat.py:667` is
+**prompt formatting only** ("raw"/template), not a model/config mode. It
+cannot select the Qwen4 config class.
+
+`tools/exl3_patch_all.py` applies the conv routing fix and disables the fused
+decode router; `tools/exl3_moe_test_run.sh` runs the shared-coop A/B. Both are
+staged but **unmeasured** — every T4 allocation after 2026-12-08 returned
+HTTP 503, and UI attempts on two accounts returned "Cannot connect to GPU
+backend: usage limits".
