@@ -657,6 +657,29 @@ Findings:
 `STATE gscheck checks=8/8` and `STATE gsdeep2 needle_ptok=170641 deep_ms=34.71` are
 the headline lines for the 176K configuration.
 
+## GPU availability (2026-12-09): hard blocker
+
+A bounded rotating-account allocator (`tools/colab_alloc_loop.py`) made
+**40 attempts over 2 h 52 m** (2026-12-08T23:09 → 2026-12-09T02:00), cycling
+bisu → carlandrerepulle → zcraftdev → xxtheshadowcraft. Every attempt returned
+`HTTP 503` from `/tun/m/assign?...accelerator=T4`; exit code 2, `EXHAUSTED 40
+attempts`. This is capacity, not a local CLI bug — the same CLI allocated a
+session earlier on 2026-12-08.
+
+The UI fallback was retried after midnight: fresh notebook → T4 GPU → Connect
+on the `bisu` account in the in-app browser returned
+`Cannot connect to GPU backend — "You cannot currently connect to a GPU due to
+usage limits in Colab."`; `zcraftdev` returned the same on 2026-12-08.
+The Brave profile's fourth account (`carlandrerepulle`) was reachable in the UI
+but the runtime dropdown could not be driven reliably through UIA.
+
+Untried alternative checked: Kaggle offers a free T4 quota, but neither browser
+profile is signed in and there is no `kaggle.json` on this machine. Using it
+requires an account/credentials from the user. No local CUDA GPU exists
+(the desktop RX 590 has no CUDA support). Therefore no further measurement in
+this plan is possible until Colab capacity/usage resets or a free-GPU account
+is supplied.
+
 ## EXL3 (Mia-AiLab 2.0bpw) on the T4 via ExLlamaV3 — kernel bugs found, serve pending
 
 The Mia EXL3 checkpoint is served through upstream ExLlamaV3
