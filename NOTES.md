@@ -656,3 +656,41 @@ Findings:
 
 `STATE gscheck checks=8/8` and `STATE gsdeep2 needle_ptok=170641 deep_ms=34.71` are
 the headline lines for the 176K configuration.
+
+## EXL3 (Mia-AiLab 2.0bpw) on the T4 via ExLlamaV3 — kernel bugs found, serve pending
+
+The Mia EXL3 checkpoint is served through upstream ExLlamaV3
+(`turboderp-org/exllamav3`, pinned `1a572759cac402190a9a2b4e0d2cd0bed08c0896`),
+which explicitly handles `qwen4_moe` and emulates `mma.m16n8k16` on Turing.
+TensorFold's native EXL3 refuses the arch and ships no sm_75 kernels. Stage
+script: `tools/exl3_stage_all.sh` (restores the JIT cache from the
+`exl3-jit-cache-v1` release, touches objects to 2030 and sources to 2020 so
+torch skips the ~55-min recompile). Load needs `-asnf -mode raw|qwen4` via
+`uv run`.
+
+The model loads and generates at ~34.6 tok/s but the output was garbage.
+Unit tests against numpy/torch references on the T4 exonerated most paths
+bit-correctly (HC mixer 8bpw `corr=1.000000`, expert gate_proj 2bpw
+`corr=1.000000`, lm_head slice 6bpw, GDN recurrent `corr=0.999989`, GDN chunk
+`corr=0.999983`, RMSNorm `corr=1.000000`). Two complementary ShortConv kernel
+bugs on sm_75 were then measured (`tools/exl3_dec_test.py`,
+`tools/exl3_dec2_test.py`, vs `causal_conv1d_update_function_torch`):
+
+| path | seq>1 | seq=1 |
+|---|---|---|
+| token-major Triton | **garbage** (`corr=0.02`) | correct (`corr=0.999995`) |
+| channel-major CUDA | correct (`corr=0.999995`) | **garbage output** (`corr=0.025`), state copy correct |
+
+Fix: route by seqlen in the `causal_conv1d_update` dispatcher — seq>1 goes
+channel-major, seq=1 goes token-major (`tools/exl3_patch_conv2.py`). The
+dispatcher always returns token-major output, so the seq>1 branch must not
+transpose the result back (v1 of the patch crashed on exactly that).
+
+**Status: end-to-end confirmation pending.** The first routed run crashed on
+the v1 transpose bug; the VM was reclaimed before the corrected v2 run
+returned output. Next T4 allocation: stage, apply `exl3_patch_conv2.py`,
+run a raw prompt, and only then gate-check (8/8, needle, tok/s) before
+calling EXL3 served. Combined-env ablations already ruled out as sole fixes:
+`EXL3_BC_GDN=0`, `EXL3_GDN_CONV_TOKEN_MAJOR=0` individually, PLE zero-out,
+HC fast-path off, grouped-MoE reconstruct forced, QSA/MLP/GDN zero-ablations,
+and template choice (`-mode raw` same garbage).

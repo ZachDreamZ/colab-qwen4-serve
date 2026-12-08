@@ -8,6 +8,8 @@ git fetch --depth 1 origin $SHA && git checkout $SHA || echo STAGE_FAIL
 CACHE=/content/drive/exl3jit/$SHA.tar.gz
 if [ -f "$CACHE" ]; then
   mkdir -p /root/.cache && tar xzf "$CACHE" -C /root/.cache && echo JIT_CACHE_RESTORED
+elif curl -sL --fail -o /tmp/exl3jit.tar.gz "https://github.com/ZachDreamZ/colab-qwen4-serve/releases/download/exl3-jit-cache-v1/exl3jit.tar.gz"; then
+  mkdir -p /root/.cache && tar xzf /tmp/exl3jit.tar.gz -C /root/.cache && find /root/.cache/torch_extensions -exec touch -d "2030-01-01" {} + && find exllamav3/exllamav3_ext -exec touch -d "2020-01-01" {} + && echo JIT_CACHE_RESTORED_GH
 fi
 MAX_JOBS=4 uv sync --extra cu130 --extra examples || echo STAGE_FAIL
 uv pip install -q huggingface_hub
