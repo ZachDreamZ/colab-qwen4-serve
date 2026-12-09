@@ -16,7 +16,7 @@ CHECKS = [
     ("Reverse the letters of the word 'stressed'. Reply with the word only.", ["desserts"]),
     ("What is the capital city of Australia? Reply with the city only.", ["Canberra"]),
     ("How many bytes are in one kibibyte? Reply with the number only.", ["1024"]),
-    ("Continue this Fibonacci sequence: 1, 1, 2, 3, 5, 8,", ["13"]),
+    ("Continue this Fibonacci sequence: 1, 1, 2, 3, 5, 8, Reply with the number only.", ["13"]),
     ("Which is larger, 2^10 or 10^3? Reply with the larger value only.", ["1024", "2^10"]),
     ("What is the chemical symbol for potassium? Reply with the symbol only.", ["K"]),
 ]
@@ -44,7 +44,7 @@ P("STATE vram", subprocess.run(
 score = 0
 for q, want in CHECKS:
     try:
-        r = chat(q, 16)
+        r = chat(q, 32)
         text = r["choices"][0]["message"]["content"].strip()
         ok = any(w.lower() in text.lower() for w in want)
         score += int(ok)

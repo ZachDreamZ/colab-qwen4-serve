@@ -59,7 +59,7 @@ Base model for all three: [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4
 | file | bpw | bytes | on-GPU (READ, card) | served here |
 |---|---|---|---|---|
 | `…-IQ2_S-00001-of-00002.gguf` | 2.75 | 13,386,391,840 | 11.88 GB | **yes** |
-| `…-Q2_K_XL-00001-of-00002.gguf` | 3.00 | 14,462,927,136 | 12.96 GB | no |
+| `…-Q2_K_XL-00001-of-00002.gguf` | 3.00 | 14,462,927,136 | 12.96 GB | **yes** |
 | `…-IQ3_XXS-00001-of-00002.gguf` | 3.25 | 15,537,914,144 | 14.03 GB | **yes** |
 | `…-IQ3_S-00001-of-00002.gguf` | 3.50 | 16,613,949,728 | 15.11 GB | no |
 | `ngram/…-ngram-BF16.gguf` | — | 40,960,917,696 | CPU (mmap) | **yes** |
@@ -85,6 +85,21 @@ loads at 14 507 MiB.
 | 16K–65K, q8_0 KV | OOM at compute-buffer reserve |
 | **98K, q4_0 KV, ub 128** | **READY 14 507 MiB; 8/8 exact; needle correct @86 950 (164.7 s prefill); short 32.66 ms/tok, mid@38K 40.86 ms/tok, deep 61.01 ms/tok** |
 | public tunnel | `/v1/models` HTTP 200 (URL withheld) |
+
+**Config used (Q2_K_XL):** `tools/gs_stage_q2kxl.py`, alias
+`qwen4-35b-a3b-gsq-q2kxl`; `-c 131072 -ctk q8_0 -ctv q8_0 -ub 256`. Larger
+q8_0 contexts (147K–180K) fail at compute-buffer reserve; q4_0 was not needed.
+
+**Benchmarks (MEASURED, T4, Q2_K_XL, 2026-12-09):**
+
+| config | result |
+|---|---|
+| 147K–180K, q8_0 KV | OOM at compute-buffer reserve (569 MiB request) |
+| **131K, q8_0 KV, ub 256** | **READY 14 665 MiB; 8/8 exact; needle correct @86 950 (143.2 s prefill); short 26.07 ms/tok, mid@38K 30.04 ms/tok, deep 32.13 ms/tok** |
+| public tunnel | `/v1/models` HTTP 200 (URL withheld) |
+
+A corrupt resumed download made the first stage abort at 14,573,740,320 B;
+the stage script now deletes mismatched partials and downloads fresh.
 
 **Benchmarks (MEASURED, T4, IQ2_S):**
 

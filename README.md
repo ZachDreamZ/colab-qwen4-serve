@@ -21,7 +21,7 @@ Full inventory — links, exact sizes, configs, benchmarks with provenance
 |---|---|---|
 | [AtomicChat Qwen4-35B-A3B-Uncensored AD-IQ2_XXS](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF) | GGUF, 23.1 GB | **serving** — 200K ctx, gate 8/8, needle @194K, deep 33.9 ms/tok |
 | [ISTA-DASLab GSQ-RCO IQ2_S](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) (+ BF16 n-gram table) | GGUF split, 2.75 bpw | **served** — 176K q8_0 working point, needle @170,641, deep 34.7 ms/tok (`tools/gs_stage.py`) |
-| [ISTA-DASLab GSQ-RCO Q2_K_XL / IQ3_S](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) | GGUF split, 3.0–3.5 bpw | listed in MODELS.md with vendor benchmarks; not yet run here |
+| [ISTA-DASLab GSQ-RCO Q2_K_XL](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) (+ BF16 n-gram table) | GGUF split, 3.00 bpw | **served** — 131K q8_0 working point, 8/8, needle @86,950, 32.1 ms/tok deep |
 | [ISTA-DASLab GSQ-RCO IQ3_XXS](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) (+ BF16 n-gram table) | GGUF split, 3.25 bpw | **served** — 98K q4_0 working point, 8/8, needle @86,950, 61.0 ms/tok deep |
 | [Mia-AiLab Qwen4-35B-A3B-EXL3-2.0bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw) | EXL3 safetensors, 53.2 GB | attempted via ExLlamaV3 — loads/generates but output garbage on sm_75; root-cause hunt documented in MODELS.md |
 

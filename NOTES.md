@@ -683,6 +683,32 @@ IQ2_S holds 176K at q8_0 and decodes at 34.71 ms deep, while the higher-quality
 IQ3_XXS tops out near 98K at q4_0 and costs 61.01 ms deep. The q4_0 KV is the
 capacity fallback, not a speed win — the same pattern seen on IQ2_S at 200K.
 
+## GSQ-RCO Q2_K_XL on the T4 (2026-12-09)
+
+Staged with `tools/gs_stage_q2kxl.py` and served by the one-command
+`tools/q2kxl_pipeline.sh`. The first stage attempt aborted because a resumed
+download produced 14,573,740,320 B instead of the HF-verified
+14,462,927,136 B; the stage now deletes mismatched partials and re-downloads
+cleanly.
+
+q8_0 KV at 147K–180K fails at compute-buffer reserve (569 MiB request);
+**131K q8_0 at ub 256 loads at 14 665 MiB**. Measured after that serve:
+
+```
+STATE checks=8/8
+STATE decode tag=short ptok=7307 ms=26.07 tok_s=38.35
+STATE decode tag=mid ptok=38309 ms=30.04 tok_s=33.29
+STATE needle ptok=86950 correct=True got=TANGO-7741-ORCHID wall=143.2s
+STATE deep ptok=86950 ms=32.13 tok_s=31.13
+STATE public_models_http=200
+```
+
+So Q2_K_XL is the best large-context point measured so far on this engine:
+131K at q8_0 with 32.13 ms deep decode, versus IQ3_XXS 98K at q4_0 with
+61.01 ms. The vendor card ranks Q2_K_XL below IQ3_XXS on quality
+(task avg 83.05 vs 84.59, recovery 97.7% vs 99.6%), so these are a
+capacity/speed vs quality trade, not a replacement.
+
 
 ## GPU availability (2026-12-09): hard blocker
 

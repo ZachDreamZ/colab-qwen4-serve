@@ -141,8 +141,9 @@ P("\n== model file 1 (IQ3_S) ==")
 sz = size(MODEL)
 if sz != EXPECT:
     t0 = time.time()
-    P("   have %d -> download" % sz)
-    sh("curl -sL -C - --retry 8 -o " + MODEL + " '" + MODEL_URL + "'", 2400)
+    P("   have %d -> fresh download" % sz)
+    sh("rm -f " + MODEL + " " + MODEL + ".part")
+    sh("curl -sL --retry 8 -o " + MODEL + " '" + MODEL_URL + "'", 2400)
     sz = size(MODEL)
     P("   done %.0fs size=%d" % (time.time() - t0, sz))
 else:
