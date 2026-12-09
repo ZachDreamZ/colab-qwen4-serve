@@ -754,3 +754,34 @@ decode router; `tools/exl3_moe_test_run.sh` runs the shared-coop A/B. Both are
 staged but **unmeasured** — every T4 allocation after 2026-12-08 returned
 HTTP 503, and UI attempts on two accounts returned "Cannot connect to GPU
 backend: usage limits".
+
+### 2026-12-09 discriminators run on a live T4 (all MEASURED)
+
+| test | result |
+|---|---|
+| live `Config.from_directory()` (`tools/exl3_config_check.py`) | `Qwen4MoeVLConfig`, `output_gate_type=sigmoid`, `ple_layer_ids=[2]`, `indexer_head_dim=128`, `hc_count=4`, `num_experts=256`, top-8 — **suspect 3 eliminated** |
+| fused router off (`_bc_route_arm -> False`) | still garbage: `had度 "B% was"A ...`, `STATE A_exit=0` |
+| fused router off + `EXL3_MOE_SHARED_COOP=0` | still garbage, `STATE B_exit=0` — **suspects 1 & 2 eliminated as sole causes** |
+| `EXL3_FA75=0` | still garbage |
+| `EXL3_SDPA_PREFILL=0` | still garbage |
+| `EXL3_HC_FOLD=0 EXL3_GR_MIX_FAST=0` | still garbage |
+| all four flags off together | still garbage |
+| **pure-PyTorch ShortConv** for every call (`tools/exl3_patch_conv_torch.py`) | still garbage (`STATE convtorch_exit=0`) — **all conv kernels eliminated** |
+| `ext.gated_rms_norm` sigmoid gate, dim 2048, both `gate_first` values | `corr=1.000000`, rel ≈ 2e-7 — **norm eliminated** |
+
+TensorFold (the serving engine named in the checkpoint card) refuses this GPU:
+`compute capability 7.5 (sm_75); this build has kernels for SMs [80,86,110,120,121]:
+use a build with kernels for this GPU`. Its source has no sm_75/Turing fallback
+for the Qwen4 EXL3 kernels. So EXL3 serving on a free T4 is blocked at the
+engine level as well.
+
+**JIT cache root cause found:** the release bundle is keyed
+`py313_cu132`; torch resolves to `py313_cu132` (`torch 2.15.0+cu132`, Python
+3.13, arch flags `compute_75`). A stage script that touched only `py313_cu130`
+left the real key stale, so every VM recompiled for ~60 min. Re-touch
+**all** `py*_cu*` cache dirs to 2030 and sources to 2020, or publish a fresh
+`py313_cu132` bundle. Publish the freshly compiled `.so` before the VM dies.
+
+Conclusion: EXL3 2.0bpw cannot be served on this T4 with the available
+engines. The remaining EXL3 variants use the same kernels and are not worth
+restaging; the GGUF variants remain the productive path.
