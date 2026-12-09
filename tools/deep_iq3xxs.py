@@ -6,7 +6,7 @@ import urllib.request
 
 KEY = os.environ.get("API_KEY", "change-me")
 BASE = "http://127.0.0.1:8095"
-MODEL = "qwen4-35b-a3b-gsq-iq3xxs"
+MODEL = os.environ.get("MODEL_ALIAS", "qwen4-35b-a3b-gsq-iq3xxs")
 NEEDLE = "TANGO-7741-ORCHID"
 FILLER = "Line %d: the quick brown fox jumps over the lazy dog; item %d is counted.\n"
 

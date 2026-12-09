@@ -8,7 +8,7 @@ import urllib.request
 
 KEY = os.environ.get("API_KEY", "change-me")
 BASE = "http://127.0.0.1:8095"
-MODEL = "qwen4-35b-a3b-gsq-iq3xxs"
+MODEL = os.environ.get("MODEL_ALIAS", "qwen4-35b-a3b-gsq-iq3xxs")
 AUTH = {"Authorization": "Bearer " + KEY, "Content-Type": "application/json"}
 CHECKS = [
     ("What is 17 multiplied by 23? Reply with the number only.", ["391"]),
