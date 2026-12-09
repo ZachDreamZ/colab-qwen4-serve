@@ -709,6 +709,12 @@ So Q2_K_XL is the best large-context point measured so far on this engine:
 (task avg 83.05 vs 84.59, recovery 97.7% vs 99.6%), so these are a
 capacity/speed vs quality trade, not a replacement.
 
+**IQ3_S (2026-12-09):** staged with `tools/gs_stage_iq3s.py`, but the VM was
+reclaimed before the serve sweep returned. The one-command
+`tools/iq3s_pipeline.sh` and a 15-minute allocation automation are ready;
+16,613,949,728 B filename and size were verified against the HF API. No
+quality or speed numbers for IQ3_S are claimed.
+
 
 ## GPU availability (2026-12-09): hard blocker
 
