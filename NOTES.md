@@ -831,8 +831,12 @@ backend: usage limits".
 TensorFold (the serving engine named in the checkpoint card) refuses this GPU:
 `compute capability 7.5 (sm_75); this build has kernels for SMs [80,86,110,120,121]:
 use a build with kernels for this GPU`. Its source has no sm_75/Turing fallback
-for the Qwen4 EXL3 kernels. So EXL3 serving on a free T4 is blocked at the
-engine level as well.
+for the Qwen4 EXL3 kernels. Building from source does not help: `zig/build/cuda.zig`
+passes `min_sm = 80` to the contract fatbin and fails the `native` step when
+`-Dsm` is below every kernel's `min_sm`; `zig/src/cuda/gpu_builds.zig` lists
+70/80/86/89/110/120/121 but `release_cuda_refusal.zig` and the release archive
+ship only 80/86/110/120/121. So EXL3 serving on a free T4 is blocked at the
+engine level, not just at the release binary.
 
 **JIT cache root cause found:** the release bundle is keyed
 `py313_cu132`; torch resolves to `py313_cu132` (`torch 2.15.0+cu132`, Python
