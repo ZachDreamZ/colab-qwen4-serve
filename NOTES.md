@@ -928,3 +928,34 @@ needle → deep. The 8/8 gate and the public-serve proof now land before the
 ~145-165 s needle prefill, the longest single step, and `STATE` lines are
 mirrored to stdout so the nohup capture is self-contained. `bash -n` and
 `py_compile` both clean.
+
+## Stale tool copies: the IQ3_S gate was mis-wired (2026-12-10)
+
+The allocation automation uploaded from a **mix of two locations** —
+`gs_stage_iq3s.py` from `colab-serve/tools/`, everything else from the run
+root. Comparing the pairs showed eight of nine had drifted:
+
+| file | root | repo | what the root copy actually was |
+|---|---|---|---|
+| `gate_iq3xxs.py` | 2 799 | 2 880 | hardcoded `MODEL = "qwen4-35b-a3b-gsq-iq3xxs"`, a literal API key in source, old Fibonacci prompt |
+| `needle_iq3xxs.py` | 1 392 | 1 455 | pre-alias version |
+| `deep_iq3xxs.py` | 1 405 | 1 468 | pre-alias version |
+| `tunnel_verify.sh` | 201 | 208 | older check |
+| `iq3s_pipeline.sh` | 1 543 | 2 687 | pre-fix sweep (see above) |
+| `t4_patch_rows.py` | 8 370 | absent | not published at all |
+
+The consequence is not cosmetic. The root gate hardcoded the **IQ3_XXS
+alias**, so an IQ3_S server (aliased `qwen4-35b-a3b-gsq-iq3s`) would have been
+queried under the wrong model name and could never report `checks=8/8`,
+whatever context the load succeeded at. It also still carried the Fibonacci
+prompt without "Reply with the number only" — the exact defect recorded
+earlier — and the literal API key in a loose file.
+
+Fixes: `iq3s_auto.py` now uploads all nine files from `colab-serve/tools/`,
+`t4_patch_rows.py` was added to the repo (the published tree could not stage
+the model without it), and the stale root copies were overwritten from the
+repo, which also removes the hardcoded key from them. `check_uploads.py`
+reports 9/9 present and `compare_tools.py` reports every pair `SAME`.
+
+So IQ3_S had two independent reasons to produce no numbers: no T4 capacity,
+and a gate that would have queried the wrong model even if one had loaded.
