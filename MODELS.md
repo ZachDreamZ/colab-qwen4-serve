@@ -60,7 +60,7 @@ Base model for all three: [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4
 |---|---|---|---|---|
 | `…-IQ2_S-00001-of-00002.gguf` | 2.75 | 13,386,391,840 | 11.88 GB | **yes** |
 | `…-Q2_K_XL-00001-of-00002.gguf` | 3.00 | 14,462,927,136 | 12.96 GB | no |
-| `…-IQ3_XXS-00001-of-00002.gguf` | 3.25 | 15,537,914,144 | 14.03 GB | no |
+| `…-IQ3_XXS-00001-of-00002.gguf` | 3.25 | 15,537,914,144 | 14.03 GB | **yes** |
 | `…-IQ3_S-00001-of-00002.gguf` | 3.50 | 16,613,949,728 | 15.11 GB | no |
 | `ngram/…-ngram-BF16.gguf` | — | 40,960,917,696 | CPU (mmap) | **yes** |
 | `ngram/…-ngram-Q8_0.gguf` | — | 21,760,487,616 | CPU (mmap) | no |
@@ -71,6 +71,20 @@ kept on CPU), the n-gram table, and the MTP layer (0.49 GB).
 **Config used (IQ2_S):** same engine/patch as §1; file 2 downloaded under its
 `00002-of-00002` name next to file 1; `-c 180224 -ctk q8_0 -ctv q8_0
 -b 2048 -ub 256`, alias `qwen4-35b-a3b-gsq-rco`. Staged by `tools/gs_stage.py`.
+
+**Config used (IQ3_XXS):** `tools/gs_stage_iq3xxs.py`, alias
+`qwen4-35b-a3b-gsq-iq3xxs`; `-c 98304 -ctk q4_0 -ctv q4_0 -ub 128`. q8_0 KV
+fails at every context down to 16384 (compute-buffer OOM); q4_0 KV at 98304
+loads at 14 507 MiB.
+
+**Benchmarks (MEASURED, T4, IQ3_XXS, 2026-12-09):**
+
+| config | result |
+|---|---|
+| 98K, q8_0 KV, ub 256 | OOM at KV reserve (2 125 MiB) |
+| 16K–65K, q8_0 KV | OOM at compute-buffer reserve |
+| **98K, q4_0 KV, ub 128** | **READY 14 507 MiB; 8/8 exact; needle correct @86 950 (164.7 s prefill); short 32.66 ms/tok, mid@38K 40.86 ms/tok, deep 61.01 ms/tok** |
+| public tunnel | `/v1/models` HTTP 200 (URL withheld) |
 
 **Benchmarks (MEASURED, T4, IQ2_S):**
 

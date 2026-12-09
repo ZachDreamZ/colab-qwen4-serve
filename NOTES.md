@@ -657,6 +657,33 @@ Findings:
 `STATE gscheck checks=8/8` and `STATE gsdeep2 needle_ptok=170641 deep_ms=34.71` are
 the headline lines for the 176K configuration.
 
+## GSQ-RCO IQ3_XXS on the T4 (2026-12-09)
+
+Staged with `tools/gs_stage_iq3xxs.py` (HF-verified 15 537 914 144 B file,
+same BF16 n-gram table). The 14.03 GB on-GPU weight footprint leaves too
+little headroom for q8_0 KV: 98K needs 2 125 MiB and fails, and every context
+down to 16384 still fails on compute-buffer reserve. q4_0 KV at 98K with
+`-ub 128` loads at **14 507 MiB**.
+
+Measured on that server (`gate_iq3xxs.py`, `needle_iq3xxs.py`,
+`deep_iq3xxs.py`):
+
+```
+STATE vram 14507 MiB, 15360 MiB
+STATE checks=8/8
+STATE decode tag=short ptok=7307 ms=32.66 tok_s=30.62
+STATE decode tag=mid ptok=38309 ms=40.86 tok_s=24.47
+STATE needle ptok=86950 correct=True got=TANGO-7741-ORCHID wall=164.7s
+STATE deep ptok=86950 ms=61.01 tok_s=16.39
+STATE public_models_http=200
+```
+
+So IQ3_XXS is served, but it is a capacity/quality trade against IQ2_S:
+IQ2_S holds 176K at q8_0 and decodes at 34.71 ms deep, while the higher-quality
+IQ3_XXS tops out near 98K at q4_0 and costs 61.01 ms deep. The q4_0 KV is the
+capacity fallback, not a speed win — the same pattern seen on IQ2_S at 200K.
+
+
 ## GPU availability (2026-12-09): hard blocker
 
 A bounded rotating-account allocator (`tools/colab_alloc_loop.py`) made
