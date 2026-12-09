@@ -883,3 +883,48 @@ was never reached.
 `iq3s_auto.py` now makes 2 T4 attempts per tick with 30 s backoff and logs the
 untruncated error line, instead of a single attempt per 5-minute tick. That
 doubles attempts per hour while keeping each tick inside its own slot.
+
+### Remaining paths closed in the same session (MEASURED)
+
+- **Public API is not enabled.** `colab test-public-api` →
+  `Public API (colaboratory.googleapis.com): FAILED` /
+  `Tunnel API (colab.research.google.com): OK`. The `--public-api` flag exists
+  and would allocate through a different endpoint
+  (`colab_public_api + /v1beta/runtimes` in `client.py:376`) instead of the
+  legacy tunnel `/tun/m/assign` that returns the 503, but these accounts have
+  no access to it. The tunnel API is the only route.
+- **hi-RAM T4 draws from the same pool.** `--gpu T4 --high-mem` returns the
+  same HTTP 503, so the CLI's "omit --high-mem" fallback does not help.
+- **Quota is not the limiter.** `colab usage` →
+  `Current balance: 0.00 compute units`, `Usage rate: 0.00/hr`,
+  `Active assignments: 0` — nothing is metered and nothing is held.
+
+So the only entitled accelerator is T4, the only reachable API is the tunnel,
+and its T4 pool is empty. That is the entire blocker.
+
+## IQ3_S pipeline: three window-wasting defects fixed (2026-12-10)
+
+IQ3_S produced no numbers because the VM was reclaimed before the sweep
+finished. Re-reading the stage and pipeline found three defects that spent the
+scarce window on attempts that could not succeed:
+
+1. `gs_stage_iq3s.py:225` ended the stage by serving **204800 at the default
+   q8_0 KV and ub1024** with a 1200 s timeout. With 15.11 GB of weights on a
+   15.36 GB card that cannot load. It now serves 16384 q4_0 ub128 (600 s cap)
+   so the patch sanity check still runs against a live server.
+2. `iq3s_pipeline.sh:18` set `UB` twice in one command (`UB=256 … UB=128`).
+   The second assignment won, so the sweep ran ub128 while the log line said
+   "ub256" — a config that was logged but never executed.
+3. The sweep tried **q8_0 at 65536/49152/32768/16384 first**. IQ3_XXS
+   (14.03 GB, 1.08 GB lighter) already failed q8_0 at every one of those
+   contexts on compute-buffer reserve at ub 256 (its table above), so those
+   four loads were the wrong first move for a heavier model. q4_0 at
+   65536/49152/32768/16384 is now tried first; ub128 shrinks the compute
+   buffer enough that one 16384 q8_0 attempt is kept as a genuine last resort
+   rather than assumed impossible.
+
+Ordering changed so a short VM still yields evidence: gate → tunnel verify →
+needle → deep. The 8/8 gate and the public-serve proof now land before the
+~145-165 s needle prefill, the longest single step, and `STATE` lines are
+mirrored to stdout so the nohup capture is self-contained. `bash -n` and
+`py_compile` both clean.

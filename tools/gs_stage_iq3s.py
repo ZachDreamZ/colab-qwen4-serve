@@ -222,7 +222,11 @@ open("/content/serve.sh", "w").write(SERVE)
 sh("chmod +x /content/serve.sh")
 
 P("\n== server ==")
-P("   " + sh("cd /content && API_KEY=%s bash /content/serve.sh 204800 2>&1 | tail -3" % KEY, 1200))
+# 204800 at the default q8_0/ub1024 cannot load with 15.11 GB of weights on a
+# 15.36 GB card; it only spent window time before OOM. Serve the tightest
+# realistic point instead so the patch sanity check below still runs against
+# a live server, and let the pipeline own the upward sweep.
+P("   " + sh("cd /content && API_KEY=%s UB=128 TYPE_K=q4_0 TYPE_V=q4_0 bash /content/serve.sh 16384 2>&1 | tail -3" % KEY, 600))
 P("   vram: " + sh("nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader"))
 
 P("\n== chat sanity through the patched server ==")
