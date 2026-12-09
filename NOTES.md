@@ -848,3 +848,38 @@ left the real key stale, so every VM recompiled for ~60 min. Re-touch
 Conclusion: EXL3 2.0bpw cannot be served on this T4 with the available
 engines. The remaining EXL3 variants use the same kernels and are not worth
 restaging; the GGUF variants remain the productive path.
+
+## GPU capacity bisect (2026-12-10): account healthy, T4 capacity is the only block
+
+The 5-minute allocation automation ran **40 ticks** (2026-12-09T22:04 →
+2026-12-10T01:20) and every one returned `HTTP 503`. Two measurements narrow
+the cause:
+
+1. **A CPU runtime allocates instantly on the same account and token**:
+   `colabx.cmd new -s cputest` → `[colab] Session READY`, then
+   `colabx.cmd stop -s cputest` → `Session terminated`, `colabx.cmd sessions`
+   → `No active sessions`. Token, Terms-of-Service acceptance, backend
+   reachability and session quota are therefore all healthy; only GPU shapes
+   fail.
+2. **No alternate GPU shape is entitled.** `--gpu G4` returns `HTTP 400`
+   `Backend rejected accelerator 'G4'. You may not have quota or entitlement
+   for this accelerator`, re-confirming the 2026-12-05 matrix (A100/G4/H100/
+   L4/V6E1 → 400). T4 is the only entitled accelerator, so the CLI's
+   "try another accelerator" fallback does not exist for this account.
+
+The full 503 text (`colab_cli/commands/session.py:160-172`) names exactly two
+causes — unaccepted ToS for a newly entitled account, or unavailable capacity.
+Measurement (1) eliminates ToS; capacity is the remaining cause. The automation
+log had been truncating this message to 140 characters, which hid the ToS
+clause and the "try another accelerator" advice.
+
+**Correction to an earlier reading of `gpu-retry-G4.log`:** lines 14-15 and
+35-36 show `NVIDIA A100-SXM4-40GB | compute_cap 80`, but the loop stopped at
+`attempt 2: lumine PRESENT -> stop` and those lines are the **pre-existing
+`lumine` session's** build log. G4 never allocated an A100 on this account.
+That log is not evidence of G4 entitlement, and the sm_80 hardware EXL3 needs
+was never reached.
+
+`iq3s_auto.py` now makes 2 T4 attempts per tick with 30 s backoff and logs the
+untruncated error line, instead of a single attempt per 5-minute tick. That
+doubles attempts per hour while keeping each tick inside its own slot.
