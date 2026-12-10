@@ -1072,6 +1072,16 @@ With that corrected, the live 16384 server answers `models_http=200` and
 `17+26 -> 43` (alias `qwen4-35b-a3b-gsq-iq3s`, key `change-me`, i.e. the
 `serve.sh` default rather than `sk-colab-qwen4`).
 
+**Sessions are not account-scoped (2026-12-10, MEASURED).** While the local
+token was on `carlandrerepulle@gmail.com`, `colabx.cmd sessions` and
+`colabx.cmd status -s exl3run` still listed the T4 (`Status: IDLE`) created
+under `carlandrie.repulle@bisu.edu.ph`. So session visibility is server-wide,
+not per-account, and the presence of a session proves nothing about which
+account owns it. This is the same shape as the earlier 412: a tick that trusts
+`sessions` cannot tell "my account holds the GPU" from "someone else's token
+can see the GPU". Token selection must follow the allocation that actually
+succeeded, not a sticker clock.
+
 
 So the weight ladder now has four measured points: IQ2_S 176K q8_0 / 34.71 ms,
 Q2_K_XL 131K q8_0 / 32.13 ms, IQ3_XXS 98K q4_0 / 61.01 ms, IQ3_S 16K q4_0 /
