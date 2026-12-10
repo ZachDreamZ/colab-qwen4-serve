@@ -1034,6 +1034,29 @@ Findings:
   `tunnel_iq3xxs.sh` has already foregrounded `cloudflared`; the public-proof
   line for IQ3_S is **not yet measured** and is not claimed here.
 
+**Correction (2026-12-10 11:30, MEASURED):** the "already foregrounded" reason
+above is wrong — `tunnel_iq3xxs.sh` backgrounds cloudflared with `nohup … &`
+and writes `/content/tunnel.url`. The real cause is that the quick tunnel was
+never created: `/content/tunnel.log` contains
+`quick tunnel provisioning failed with status 429: [10000] Tunnelstore request
+failed`, so `tunnel.url` is empty, `tunnel_verify.sh` reads an empty URL and
+curl reports `000`. `pgrep -fa cloudflared` returns nothing. Cloudflare is
+rate-limiting anonymous quick-tunnel creation from this host. The IQ3_S public
+proof is therefore **unmeasured and not obtainable on a free quick tunnel right
+now**, not a script ordering bug.
+
+Two side findings from the same probe:
+
+- The running server does **not** use `sk-colab-qwen4`: a request with that key
+  earns `401 {"error":{"message":"Invalid API Key"}}` locally. The documented
+  default key and the key this instance was launched with differ, so any gate
+  run against a live instance must read the key it was started with rather than
+  assume the default.
+- `cat /content/tunnel.url` and `pgrep` both print nothing when the file is
+  missing or nothing matches, which reads identically to a dropped SSH in
+  captured output. Print an explicit sentinel instead of relying on empty.
+
+
 So the weight ladder now has four measured points: IQ2_S 176K q8_0 / 34.71 ms,
 Q2_K_XL 131K q8_0 / 32.13 ms, IQ3_XXS 98K q4_0 / 61.01 ms, IQ3_S 16K q4_0 /
 34.93 ms.
