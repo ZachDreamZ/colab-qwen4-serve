@@ -1056,6 +1056,19 @@ Two side findings from the same probe:
   missing or nothing matches, which reads identically to a dropped SSH in
   captured output. Print an explicit sentinel instead of relying on empty.
 
+**The 401 was the transport, not the server (2026-12-10, MEASURED).**
+`colabx.cmd ssh … -- curl -H "Authorization: Bearer <key>"` returns
+`401 Invalid API Key` for the exact key the server was started with, while the
+same curl in a **remote script file** returns `200` and the model list. The
+CLI mangles quoted arguments in the inline `--` form. Consequence: any check
+that passes headers or JSON inline through `ssh` can report a false
+authentication failure, which is also why the gate's earlier runs needed care.
+All request-bearing checks now run from uploaded scripts.
+
+With that corrected, the live 16384 server answers `models_http=200` and
+`17+26 -> 43` (alias `qwen4-35b-a3b-gsq-iq3s`, key `change-me`, i.e. the
+`serve.sh` default rather than `sk-colab-qwen4`).
+
 
 So the weight ladder now has four measured points: IQ2_S 176K q8_0 / 34.71 ms,
 Q2_K_XL 131K q8_0 / 32.13 ms, IQ3_XXS 98K q4_0 / 61.01 ms, IQ3_S 16K q4_0 /
