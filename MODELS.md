@@ -61,7 +61,7 @@ Base model for all three: [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4
 | `…-IQ2_S-00001-of-00002.gguf` | 2.75 | 13,386,391,840 | 11.88 GB | **yes** |
 | `…-Q2_K_XL-00001-of-00002.gguf` | 3.00 | 14,462,927,136 | 12.96 GB | **yes** |
 | `…-IQ3_XXS-00001-of-00002.gguf` | 3.25 | 15,537,914,144 | 14.03 GB | **yes** |
-| `…-IQ3_S-00001-of-00002.gguf` | 3.50 | 16,613,949,728 | 15.11 GB | no |
+| `…-IQ3_S-00001-of-00002.gguf` | 3.50 | 16,613,949,728 | 15.11 GB | **yes** |
 | `ngram/…-ngram-BF16.gguf` | — | 40,960,917,696 | CPU (mmap) | **yes** |
 | `ngram/…-ngram-Q8_0.gguf` | — | 21,760,487,616 | CPU (mmap) | no |
 
@@ -85,6 +85,24 @@ loads at 14 507 MiB.
 | 16K–65K, q8_0 KV | OOM at compute-buffer reserve |
 | **98K, q4_0 KV, ub 128** | **READY 14 507 MiB; 8/8 exact; needle correct @86 950 (164.7 s prefill); short 32.66 ms/tok, mid@38K 40.86 ms/tok, deep 61.01 ms/tok** |
 | public tunnel | `/v1/models` HTTP 200 (URL withheld) |
+
+**Config used (IQ3_S):** `tools/iq3s_pipeline.sh` → `tools/gs_stage_iq3s.py`, alias
+`qwen4-35b-a3b-gsq-iq3s`; `-c 16384 -ctk q4_0 -ctv q4_0 -ub 128`. 15.11 GB of
+weights leaves no room for a larger window: 32768 fails on a 63 MiB `rs cache`
+allocation, so 16384 is the ceiling on this card.
+
+**Benchmarks (MEASURED, T4, IQ3_S, 2026-12-10):**
+
+| config | result |
+|---|---|
+| 65 536 / 49 152 / 32 768, q4_0 KV, ub 128 | OOM: `failed to allocate buffer for rs cache` (63.09 MiB) |
+| **16 384, q4_0 KV, ub 128** | **READY 14 761 MiB; 8/8 exact; short 32.06 ms/tok @7 307; needle correct @15 547; deep 34.93 ms/tok (28.63 tok/s)** |
+| public tunnel | not measured — `tunnel_verify.sh` ran after the foregrounding tunnel script |
+
+The first run's mid/needle/deep all returned HTTP 400; the server log named the
+cause: `request (86950 tokens) exceeds the available context size (16384
+tokens)`. The stock probes hardcode an 86 950-token prompt, so
+`tools/iq3s_ctx_probe.py` sizes the prompt to the served window instead.
 
 **Config used (Q2_K_XL):** `tools/gs_stage_q2kxl.py`, alias
 `qwen4-35b-a3b-gsq-q2kxl`; `-c 131072 -ctk q8_0 -ctv q8_0 -ub 256`. Larger

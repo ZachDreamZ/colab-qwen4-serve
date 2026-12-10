@@ -990,3 +990,50 @@ Lesson: check `colab usage` for `Active assignments` and reconcile with
 `colab stop --all` before concluding that an allocation refusal means no
 capacity. A refusal with a session already holding the GPU looks identical to
 an empty pool.
+
+## GSQ-RCO IQ3_S on the T4 (2026-12-10, MEASURED)
+
+First serve of the heaviest build. 15.11 GB of weights is enough that even
+16384 is near the wall. Sweep, from `iq3s_pipeline.sh`:
+
+| config | result |
+|---|---|
+| q4_0 65536 ub128 | OOM: `allocating 63.09 MiB … failed to allocate buffer for rs cache` |
+| q4_0 49152 ub128 | OOM |
+| q4_0 32768 ub128 | OOM |
+| **q4_0 16384 ub128** | **READY 14 761 MiB / 15 360 MiB** |
+
+Measured on that server (`gate_iq3xxs.py`, `tools/iq3s_ctx_probe.py`):
+
+```
+STATE patch=built
+STATE serve=200 tunnel=200 vram=14839 MiB, 15360 MiB
+STATE checks=8/8
+STATE decode tag=short ptok=7307 ms=32.06 tok_s=31.19
+STATE probe chars=47641 lines=628 target_ctx=16384
+STATE needle ptok=15547 correct=True got=TANGO-7741-ORCHID
+STATE deep ptok=15547 ms=34.93 tok_s=28.63
+```
+
+Findings:
+
+- **16384 is the ceiling for IQ3_S on this card.** The refusal at 32768 is a
+  mere 63 MiB allocation, so there is no headroom left above it; 15.11 GB of
+  weights plus the compute buffer and CUDA-graph reserve consume essentially
+  all of 15.36 GB. No q8_0 attempt was reached or needed.
+- **Short-context decode is good** (32.06 ms at 7.3K, 34.93 ms at 15.5K),
+  close to Q2_K_XL's 32.13 ms at 87K. The cost of IQ3_S is entirely context,
+  not speed.
+- **The first run's "HTTP 400" failures were not model failures.** The server
+  log says it plainly: `request (86950 tokens) exceeds the available context
+  size (16384 tokens)`. The stock needle/deep probes hardcode an 86 950-token
+  prompt, so they can only ever fail on a 16K server. `iq3s_ctx_probe.py`
+  sizes the prompt to the served window and reports retrieval and decode at
+  that depth instead.
+- `tunnel_verify.sh` reported `public_models_http=000` because it runs after
+  `tunnel_iq3xxs.sh` has already foregrounded `cloudflared`; the public-proof
+  line for IQ3_S is **not yet measured** and is not claimed here.
+
+So the weight ladder now has four measured points: IQ2_S 176K q8_0 / 34.71 ms,
+Q2_K_XL 131K q8_0 / 32.13 ms, IQ3_XXS 98K q4_0 / 61.01 ms, IQ3_S 16K q4_0 /
+34.93 ms.
