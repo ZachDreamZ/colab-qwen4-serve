@@ -679,9 +679,12 @@ STATE public_models_http=200
 ```
 
 So IQ3_XXS is served, but it is a capacity/quality trade against IQ2_S:
-IQ2_S holds 176K at q8_0 and decodes at 34.71 ms deep, while the higher-quality
-IQ3_XXS tops out near 98K at q4_0 and costs 61.01 ms deep. The q4_0 KV is the
-capacity fallback, not a speed win — the same pattern seen on IQ2_S at 200K.
+IQ2_S holds 176K at q8_0 and decodes at 34.71 ms at 170 641 tokens, while the
+higher-quality IQ3_XXS tops out near 98K at q4_0 and costs 61.01 ms at 86 950
+tokens. The depths differ, so this is not a like-for-like speed comparison —
+it is a statement that IQ3_XXS cannot reach the depth IQ2_S reaches, and costs
+more time at the depth it can reach. The q4_0 KV is the capacity fallback, not
+a speed win — the same pattern seen on IQ2_S at 200K.
 
 ## GSQ-RCO Q2_K_XL on the T4 (2026-12-09)
 
@@ -705,7 +708,7 @@ STATE public_models_http=200
 
 So Q2_K_XL is the best large-context point measured so far on this engine:
 131K at q8_0 with 32.13 ms deep decode, versus IQ3_XXS 98K at q4_0 with
-61.01 ms. The vendor card ranks Q2_K_XL below IQ3_XXS on quality
+61.01 ms (both measured at 86 950 tokens, so this one pair IS comparable). The vendor card ranks Q2_K_XL below IQ3_XXS on quality
 (task avg 83.05 vs 84.59, recovery 97.7% vs 99.6%), so these are a
 capacity/speed vs quality trade, not a replacement.
 
@@ -1073,3 +1076,21 @@ With that corrected, the live 16384 server answers `models_http=200` and
 So the weight ladder now has four measured points: IQ2_S 176K q8_0 / 34.71 ms,
 Q2_K_XL 131K q8_0 / 32.13 ms, IQ3_XXS 98K q4_0 / 61.01 ms, IQ3_S 16K q4_0 /
 34.93 ms.
+
+**These decode numbers are not comparable across rows** (corrected 2026-12-10).
+Each was measured at the depth that model could hold, not at a shared depth:
+
+| build | ctx | depth measured | decode |
+|---|---|---|---|
+| IQ2_S | 176K | 170 641 tok | 34.71 ms |
+| Q2_K_XL | 131K | 86 950 tok | 32.13 ms |
+| IQ3_XXS | 98K | 86 950 tok | 61.01 ms |
+| IQ3_S | 16K | 15 547 tok | 34.93 ms |
+
+So IQ3_S's 34.93 ms is a **15.5K** figure and cannot be read as "faster than
+IQ3_XXS" (86 950 tok, 61.01 ms). The literature above compares them directly;
+that comparison is invalid. IQ3_XXS and IQ3_S differ by 1.08 GB of weights and
+differ in KV type and context budget as well, so no two rows here isolate a
+single variable. What is measured: within its own window, IQ3_S decodes at
+32.06 ms (7 307 tok) and 34.93 ms (15 547 tok), and prefill/decode degrade with
+depth for every build.

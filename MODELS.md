@@ -96,8 +96,8 @@ allocation, so 16384 is the ceiling on this card.
 | config | result |
 |---|---|
 | 65 536 / 49 152 / 32 768, q4_0 KV, ub 128 | OOM: `failed to allocate buffer for rs cache` (63.09 MiB) |
-| **16 384, q4_0 KV, ub 128** | **READY 14 761 MiB; 8/8 exact; short 32.06 ms/tok @7 307; needle correct @15 547; deep 34.93 ms/tok (28.63 tok/s)** |
-| public tunnel | not measured — `tunnel_verify.sh` ran after the foregrounding tunnel script |
+| **16 384, q4_0 KV, ub 128** | **READY 14 761 MiB; 8/8 exact; short 32.06 ms/tok @7 307; needle correct @15 547; deep 34.93 ms/tok (28.63 tok/s) — measured at 15.5K, NOT comparable to the 86 950-token rows above** |
+| public tunnel | unmeasured — Cloudflare quick tunnel refused with `429 Tunnelstore request failed` (see NOTES.md) |
 
 The first run's mid/needle/deep all returned HTTP 400; the server log named the
 cause: `request (86950 tokens) exceeds the available context size (16384
