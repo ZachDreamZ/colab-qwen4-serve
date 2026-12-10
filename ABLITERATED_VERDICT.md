@@ -100,6 +100,55 @@ measured:
   obliteratus loops and never finishes; blackfrost/ultra_heretic emit less
   truthful, longer-wandering output.
 
+## 4b. YouTube sources, and security scan of what they recommend
+
+Checked the videos' own metadata (titles, channels, view counts via oEmbed and
+the YouTube player response) and read their published conclusions.
+
+| video | channel / views | what it actually measured |
+|---|---|---|
+| I tested 17 Uncensored Local LLMs | BlueSpork, 192,891 | 17 Q4 uncensored models 8B–32B, 7 prompts, ranked worst→best. **#1 (best) = `huihui-ai_QwQ-32B-abliterated`**; #2 `Qwen3-30B-A3B-abliterated-erotic`; #17 (worst) `NeuralDaredevil-8B` |
+| Uncensored Qwen 3.8 27B Isn't the Hacker You Think | Morgans Code, 25,032 | **Huihui-Qwen3.8-27B-abliterated, IQ4_XS**: 0/50 refusals on benign security tasks, 476/500 (95.2%) CyberMetric-500, 30/30 real bugs caught but **11/30 safe snippets wrongly flagged**; ~12 tok/s on M4 Pro; "**speed and file size are unchanged by abliteration**" |
+| I Tested Uncensored AI Models | AI Edge, 517,347 | general uncensored comparison |
+| Claude Said No… 14 Uncensored AI Models | Bart Slodyczka, 294,453 | general uncensored comparison |
+
+**Security scan of all 9 YouTube-recommended repos (gguf-radar, MEASURED):**
+
+```
+files CLEAN: 69   files not scanned: 56
+repo                                                            clean  err  overlay  risk
+bartowski/huihui-ai_QwQ-32B-abliterated-GGUF                       18    8        0     0
+bartowski/p-e-w_gpt-oss-20b-heretic-GGUF                           12   14        0     0
+mradermacher/Gemma-3-27B-Heretic-i1-GGUF                           10   14        0     0
+QuantFactory/NeuralDaredevil-8B-abliterated-GGUF                    9    5        0     0
+mradermacher/Qwen3-30B-A3B-abliterated-erotic-i1-GGUF               8    8        0     0
+DavidAU/Llama-3.2-8X3B-MOE-Dark-Champion-...-GGUF                   7    6        0     0
+TheDrummer/Big-Tiger-Gemma-27B-v3-GGUF                              5    1        0     0
+huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF                        0    0  (API timeout)
+mlabonne/gemma-3-27b-it-abliterated-GGUF                            0    0  (API timeout)
+```
+
+**Zero overlay bytes and zero template risk across all 69 clean files.** The
+56 unscanned entries are SSL timeouts to huggingface.co from this host, not
+findings; HF answers those same files directly (`HTTP 206`, `GGUF` magic).
+
+## 4c. My own T4 A/B — attempted, NOT yet valid
+
+Full failure log: **ABLITERATED_VERDICT_RUNLOG.md**. Summary:
+
+- The harness exists (`bench/ablbench.py`, 20 hand-written graded tasks across
+  math/reasoning/code/knowledge, 12 refusal probes, timing from the server's
+  own counters). Grading is strict regex, never an LLM judge.
+- Three attempts failed: a self-inflicted context overflow, then a **silent
+  CPU fallback** (the server answered 200 while running 4 CPU threads at
+  3.84 tok/s), then a correctly-refused run after a `CUDA0` gate was added.
+- Root cause of the last two: this VM lost VRAM allocation entirely —
+  `cuMemGetInfo rc=201 free=0 MiB total=0 MiB`, dmesg
+  `NVRM: NV_ERR_NO_MEMORY`. Not a code fault; needs a fresh VM.
+- **No quality number is claimed.** The CPU-run "quality" figures (11/20,
+  12/20) are discarded, and 12/12 refusals for both models is what a broken
+  run looks like, not a finding.
+
 ## 5. Recommendation
 
 **Best quality + speed + not flagged: `Qwen3.8-27B` from `heterodoxin`
