@@ -959,3 +959,34 @@ reports 9/9 present and `compare_tools.py` reports every pair `SAME`.
 
 So IQ3_S had two independent reasons to produce no numbers: no T4 capacity,
 and a gate that would have queried the wrong model even if one had loaded.
+
+## The blocker changed shape (2026-12-10, MEASURED)
+
+After ~243 ticks the failure mode was no longer a plain 503. Three distinct
+errors had to be told apart, and only one of them was capacity:
+
+| symptom | what it actually was |
+|---|---|
+| `Backend returned HTTP 503 …` | capacity, the drought itself |
+| `503 Service Unavailable` → `ConnectionResetError 10054` | the CLI's internal retry chain (`COLAB_CLI_ASSIGN_RETRIES=3`, backoff 10/20/40 s) racing its own reconcile GET |
+| `Allocation refused (precondition failed)` | **HTTP 412 `TooManyAssignmentsError`** — a *used* slot, not a missing one |
+| `TICK swap … rc=1` | token swap timing out and being ignored by the tick |
+
+The 412 was the important one and it was self-inflicted: `colab sessions` on a
+**different account's token** prints `No active sessions`, so the tick
+allocated blindly, and an earlier successful allocation (from the CLI's own
+retry-reconcile path) left a live T4 assigned but invisible to the check.
+`colab stop --all` reported `Stopped 1 session(s)` and `colab usage` then
+showed `Active assignments: 1` with a T4 listed by `colab sessions` and
+`colab status` (`Status: IDLE`), confirmed real by `nvidia-smi`
+(`Tesla T4, 15360 MiB, 0 MiB used`).
+
+Fixes in `iq3s_auto.py`: the swap is retried and a failed swap aborts the
+tick instead of allocating on an unknown account; `OUTER_ATTEMPTS=3` with
+`COLAB_CLI_ASSIGN_RETRIES=0` makes each try a single POST so a reset fails
+fast and the loop rotates accounts; the error line is logged untruncated.
+
+Lesson: check `colab usage` for `Active assignments` and reconcile with
+`colab stop --all` before concluding that an allocation refusal means no
+capacity. A refusal with a session already holding the GPU looks identical to
+an empty pool.
